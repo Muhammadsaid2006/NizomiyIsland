@@ -35,7 +35,7 @@ enum LKey {
     case languageLabel, notifModeLabel, notifFullOnly, notifAllAlerts, notifOff
     case systemIntegration
     case statusFullOSD, statusFullPreview, statusFocusHint, statusGrantNeeded, grantBtn
-    case replaceNativeOSD, badgeOn, autoSongToast, hardwareHUDs, compactLyricsNotch
+    case replaceNativeOSD, badgeOn, autoSongToast, autoDismissBanners, hardwareHUDs, compactLyricsNotch
     case testAlert, testSong, testAirPods, testCharge
     // Menu Bar
     case menuOpenClose, menuToggleLyrics, menuLanguage
@@ -106,6 +106,7 @@ extension AppLanguage {
             case .replaceNativeOSD: return "Replace macOS Volume & Brightness HUD"
             case .badgeOn: return "ON"
             case .autoSongToast: return "Auto Pop-Up on Song Change"
+            case .autoDismissBanners: return "Auto-Hide Native macOS Banners"
             case .hardwareHUDs: return "Hardware & Action HUDs (AirPods, Drives, Caps)"
             case .compactLyricsNotch: return "Compact Live Lyrics Under Notch"
             case .testAlert: return "Alert"
@@ -183,6 +184,7 @@ extension AppLanguage {
             case .replaceNativeOSD: return "macOS ovoz va yorqinlik oynasini almashtirish"
             case .badgeOn: return "FAOL"
             case .autoSongToast: return "Qo'shiq almashganda avtomatik ko'rsatish"
+            case .autoDismissBanners: return "Tizim xabar bannerlarini avtomatik yashirish"
             case .hardwareHUDs: return "Qurilma bildirishnomalari (AirPods, Disk, Caps)"
             case .compactLyricsNotch: return "Cholka ostida jonli qo'shiq matni"
             case .testAlert: return "Xabar"
@@ -260,6 +262,7 @@ extension AppLanguage {
             case .replaceNativeOSD: return "Заменять системный HUD громкости и яркости"
             case .badgeOn: return "ВКЛ"
             case .autoSongToast: return "Показывать карточку при смене трека"
+            case .autoDismissBanners: return "Автоскрытие системных баннеров macOS"
             case .hardwareHUDs: return "Системные HUD (AirPods, Диски, Caps)"
             case .compactLyricsNotch: return "Живой текст песни под чёлкой"
             case .testAlert: return "Уведом."

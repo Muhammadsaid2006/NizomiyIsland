@@ -5,11 +5,12 @@ import SwiftUI
 @MainActor
 final class IslandState: ObservableObject {
     // True iOS Dynamic Island "Liquid / Water-Wave" Physics:
-    // Higher mass = gentle, weighted start with zero sudden snap;
-    // Lower damping = organic elastic water-wave ripple settle at the finish.
+    // - Expanding: weighted smooth start + graceful elastic water-wave ripple settle (dampingRatio ~0.55)
+    // - Collapsing: critically damped (dampingRatio >= 1.0) so it glides flush back into the physical notch
+    //   with ZERO undershoot (never sinks inside its own notch!).
     static let liquidExpandSpring = Animation.interpolatingSpring(mass: 1.45, stiffness: 155, damping: 16.5, initialVelocity: 0)
-    static let liquidCollapseSpring = Animation.interpolatingSpring(mass: 1.25, stiffness: 175, damping: 19.5, initialVelocity: 0)
-    static let liquidMorphSpring = Animation.interpolatingSpring(mass: 1.35, stiffness: 165, damping: 17.5, initialVelocity: 0)
+    static let liquidCollapseSpring = Animation.interpolatingSpring(mass: 1.15, stiffness: 185, damping: 29.8, initialVelocity: 0)
+    static let liquidMorphSpring = Animation.interpolatingSpring(mass: 1.30, stiffness: 170, damping: 21.0, initialVelocity: 0)
     static let expandedWidth: CGFloat = 436
 
     // Language & User Preferences
@@ -45,6 +46,12 @@ final class IslandState: ObservableObject {
     }
     @Published var enableSongChangeToast: Bool = UserDefaults.standard.object(forKey: "enableSongChangeToast") as? Bool ?? true {
         didSet { UserDefaults.standard.set(enableSongChangeToast, forKey: "enableSongChangeToast") }
+    }
+    @Published var autoDismissNativeBanners: Bool = UserDefaults.standard.object(forKey: "autoDismissNativeBanners") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoDismissNativeBanners, forKey: "autoDismissNativeBanners")
+            notifEngine?.autoDismissNativeBanners = autoDismissNativeBanners
+        }
     }
     @Published var osdTapActive: Bool = false
 
@@ -142,7 +149,7 @@ final class IslandState: ObservableObject {
                 let multiExtra: CGFloat = players.count > 1 ? 30 : 0
                 h = (showLyricsDrawer ? 366 : 208) + multiExtra
             case .settings:
-                h = 296
+                h = 316
             case .timer, .system:
                 h = 204
             }
@@ -332,6 +339,7 @@ final class IslandState: ObservableObject {
                 self?.notifAXTrusted = axTrusted
             }
         )
+        notifEngine?.autoDismissNativeBanners = autoDismissNativeBanners
         notifEngine?.start()
 
         // 4. Tick Loops

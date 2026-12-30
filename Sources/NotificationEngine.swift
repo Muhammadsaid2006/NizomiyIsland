@@ -119,6 +119,7 @@ final class NotificationEngine {
     private var pendingDndFlags: [String: Bool] = [:]
 
     // Engine B: AXObserver on NotificationCenter
+    var autoDismissNativeBanners: Bool = true
     private var observer: AXObserver?
     private var ncAppElement: AXUIElement?
     private var ncPid: pid_t = 0
@@ -481,6 +482,53 @@ final class NotificationEngine {
 
         // Enrich an existing Engine A notification OR present directly if Engine A missed it
         onEnrichBanner(targetBid.isEmpty ? targetApp : targetBid, title, subtitle, body)
+
+        // Optionally auto-dismiss the native top-right macOS banner so it only appears in NizomiyIsland
+        if autoDismissNativeBanners && axTrusted {
+            dismissNativeAXBanner(node)
+        }
+    }
+
+    private func dismissNativeAXBanner(_ node: AXUIElement) {
+        // 1. Check banner's own Accessibility actions (Close / Clear / Cancel) — NEVER AXPress on banner itself
+        var actionsRef: CFArray?
+        if AXUIElementCopyActionNames(node, &actionsRef) == .success,
+           let actions = actionsRef as? [String] {
+            for act in actions {
+                let lower = act.lowercased()
+                if act == kAXCancelAction || lower.contains("name:close") || lower.contains("name:clear") {
+                    if AXUIElementPerformAction(node, act as CFString) == .success {
+                        return
+                    }
+                }
+            }
+        }
+        // 2. Fallback: find explicit "Close" / "Clear" AXButton inside this banner container
+        if let closeBtn = findCloseButton(in: node, depth: 0, maxDepth: 6) {
+            _ = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
+        }
+    }
+
+    private func findCloseButton(in el: AXUIElement, depth: Int, maxDepth: Int) -> AXUIElement? {
+        guard depth <= maxDepth else { return nil }
+        let role = copyStringAttr(el, kAXRoleAttribute as CFString) ?? ""
+        if role == "AXButton" {
+            let title = (copyStringAttr(el, kAXTitleAttribute as CFString) ?? "").lowercased()
+            let desc = (copyStringAttr(el, kAXDescriptionAttribute as CFString) ?? "").lowercased()
+            if title == "close" || title == "clear" || desc == "close" || desc == "clear" {
+                return el
+            }
+        }
+        var chRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+           let children = chRef as? [AXUIElement] {
+            for c in children {
+                if let found = findCloseButton(in: c, depth: depth + 1, maxDepth: maxDepth) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     private func walkAX(

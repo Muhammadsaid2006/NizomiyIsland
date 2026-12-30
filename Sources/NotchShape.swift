@@ -8,6 +8,8 @@ import SwiftUI
 struct DynamicIslandShape: Shape {
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    var minWidth: CGFloat = 156
+    var minHeight: CGFloat = 28
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(topRadius, bottomRadius) }
@@ -19,13 +21,14 @@ struct DynamicIslandShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let safeW = max(2, rect.width)
-        let safeH = max(2, rect.height)
+        // Never allow spring bounce to shrink the island INSIDE the physical MacBook hardware notch!
+        let safeW = max(minWidth, rect.width)
+        let safeH = max(minHeight, rect.height)
         let tr = max(0, min(topRadius, safeW * 0.14, safeH * 0.40))
         let br = max(0, min(bottomRadius, max(0, safeW - tr * 2) * 0.5, max(0, safeH - tr)))
 
-        let minX = rect.minX
-        let maxX = rect.minX + safeW
+        let minX = rect.midX - safeW * 0.5
+        let maxX = rect.midX + safeW * 0.5
         let minY = rect.minY
         let maxY = rect.minY + safeH
 

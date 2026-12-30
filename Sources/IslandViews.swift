@@ -21,7 +21,12 @@ struct IslandRootView: View {
         let lyricsStrip = state.isShowingCompactLyricsStrip
         let topR = state.shapeTopRadius
         let botR = state.shapeBottomRadius
-        let shape = DynamicIslandShape(topRadius: topR, bottomRadius: botR)
+        let shape = DynamicIslandShape(
+            topRadius: topR,
+            bottomRadius: botR,
+            minWidth: state.notchWidth,
+            minHeight: state.notchHeight
+        )
         let morphKey = IslandMorphKey(
             width: size.width,
             height: size.height,
@@ -1136,6 +1141,14 @@ struct IslandRootView: View {
                 }
                 Spacer()
                 Toggle("", isOn: $state.replaceNativeOSD).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+
+            HStack {
+                Text(state.tr(.autoDismissBanners))
+                    .font(.system(size: 10.0, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+                Spacer()
+                Toggle("", isOn: $state.autoDismissNativeBanners).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
 
             HStack {
