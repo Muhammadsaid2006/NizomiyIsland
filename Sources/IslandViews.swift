@@ -44,38 +44,50 @@ struct IslandRootView: View {
                     y: state.isExpanded ? 11 : 4
                 )
 
-            // ALL visible content sits cleanly below state.notchHeight (0px behind camera!)
-            if contentH > 0.5 {
-                ZStack(alignment: .top) {
-                    if state.isExpanded {
-                        expandedBody
-                            .frame(width: IslandState.expandedWidth - 44, alignment: .top)
-                            .padding(.top, 4)
-                            .padding(.bottom, 18)
-                            .transition(.liquidReveal)
-                    } else if let banner = state.activeNotification {
-                        notificationBannerView(banner)
-                            .frame(width: 326, alignment: .leading)
-                            .padding(.top, 6)
-                            .padding(.bottom, 12)
-                            .transition(.liquidReveal)
-                    } else if let hud = state.activeHUD {
-                        transientHUDView(hud, innerWidth: max(120, size.width - topR * 2))
-                            .transition(tallCard ? .liquidReveal : .liquidPill)
-                    } else {
-                        compactUnderNotchView(innerWidth: max(120, size.width - topR * 2))
-                            .transition(lyricsStrip ? .liquidReveal : .liquidPill)
-                    }
+            ZStack(alignment: .top) {
+                if state.isExpanded {
+                    expandedBody
+                        .frame(width: IslandState.expandedWidth - 44, alignment: .top)
+                        .padding(.top, state.notchHeight + 4)
+                        .padding(.bottom, 18)
+                        .transition(.liquidReveal)
+                } else if let banner = state.activeNotification {
+                    notificationBannerView(banner)
+                        .frame(width: 326, alignment: .leading)
+                        .padding(.top, state.notchHeight + 4)
+                        .padding(.bottom, 12)
+                        .transition(.liquidReveal)
+                } else if let hud = state.activeHUD {
+                    transientHUDView(hud, innerWidth: max(120, size.width - topR * 2))
+                        .transition(tallCard ? .liquidReveal : .liquidPill)
+                } else {
+                    compactNotchView(totalWidth: size.width, topRadius: topR)
+                        .transition(lyricsStrip ? .liquidReveal : .liquidPill)
                 }
-                .frame(width: max(120, size.width - topR * 2), height: contentH, alignment: .center)
-                .padding(.top, state.notchHeight)
-                .frame(width: size.width, height: size.height, alignment: .top)
-                .clipShape(shape)
             }
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .clipShape(shape)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .animation(anim, value: morphKey)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // Mathematically symmetric LEFT & RIGHT notch wing helper (strictly clears the 156pt physical camera!)
+    private func notchWingRow<Left: View, Right: View>(
+        wingWidth: CGFloat,
+        @ViewBuilder left: () -> Left,
+        @ViewBuilder right: () -> Right
+    ) -> some View {
+        HStack(spacing: 0) {
+            left()
+                .frame(width: wingWidth, alignment: .leading)
+            Color.clear
+                .frame(width: state.notchDeadZone)
+            right()
+                .frame(width: wingWidth, alignment: .trailing)
+        }
+        .frame(width: state.notchDeadZone + wingWidth * 2, height: state.notchHeight)
     }
 
     // MARK: - Transient Hardware / System Action HUDs
@@ -86,14 +98,16 @@ struct IslandRootView: View {
         case .trackChanged(let peek):
             trackSneakPeekView(peek)
                 .frame(width: 326, alignment: .leading)
-                .padding(.vertical, 10)
+                .padding(.top, state.notchHeight + 4)
+                .padding(.bottom, 12)
                 .contentShape(Rectangle())
                 .onTapGesture { state.handleHUDTap() }
 
         case .bluetooth(let dev):
             bluetoothCardView(dev)
                 .frame(width: 306, alignment: .leading)
-                .padding(.vertical, 10)
+                .padding(.top, state.notchHeight + 4)
+                .padding(.bottom, 12)
 
         case .audioRoute(let name, let category):
             HStack(spacing: 10) {
@@ -114,7 +128,8 @@ struct IslandRootView: View {
                 Spacer()
             }
             .frame(width: 278, alignment: .leading)
-            .padding(.vertical, 10)
+            .padding(.top, state.notchHeight + 4)
+            .padding(.bottom, 12)
 
         case .drive(let info):
             HStack(spacing: 10) {
@@ -142,7 +157,8 @@ struct IslandRootView: View {
                 }
             }
             .frame(width: 300, alignment: .leading)
-            .padding(.vertical, 10)
+            .padding(.top, state.notchHeight + 4)
+            .padding(.bottom, 12)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
@@ -170,7 +186,8 @@ struct IslandRootView: View {
                     .background(Capsule().fill(Color.white))
             }
             .frame(width: 300, alignment: .leading)
-            .padding(.vertical, 10)
+            .padding(.top, state.notchHeight + 4)
+            .padding(.bottom, 12)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
@@ -187,8 +204,8 @@ struct IslandRootView: View {
                     .frame(width: 34, alignment: .trailing)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 3)
+            .frame(width: innerWidth, height: 30)
+            .padding(.top, state.notchHeight)
 
         case .brightness(let info):
             HStack(spacing: 8) {
@@ -203,48 +220,42 @@ struct IslandRootView: View {
                     .frame(width: 34, alignment: .trailing)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 3)
+            .frame(width: innerWidth, height: 30)
+            .padding(.top, state.notchHeight)
 
         case .power(let pluggedIn, let percent):
-            HStack(spacing: 6) {
+            notchWingRow(wingWidth: 32) {
                 Image(systemName: pluggedIn ? "bolt.fill" : "battery.50")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(pluggedIn ? .green : .orange)
-                Spacer()
+            } right: {
                 Text("\(percent)%")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(pluggedIn ? .green : .orange)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 3)
 
         case .capsLock(let enabled):
-            HStack(spacing: 6) {
+            notchWingRow(wingWidth: 34) {
                 Image(systemName: enabled ? "capslock.fill" : "capslock")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
-                Spacer()
+            } right: {
                 Text(enabled ? state.tr(.capsOn) : state.tr(.capsOff))
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 3)
 
         case .timerDone:
-            HStack(spacing: 6) {
+            notchWingRow(wingWidth: 42) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.green)
-                Spacer()
+            } right: {
                 Text(state.tr(.timerDone))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(.green)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 3)
         }
     }
 
@@ -371,27 +382,33 @@ struct IslandRootView: View {
         return "speaker.wave.3.fill"
     }
 
-    // MARK: - Compact Under-Notch Pill (Playing / Smooth Animated Lyrics / Timer)
+    // MARK: - Compact Notch View (Classic LEFT & RIGHT Wings + Smooth Under-Notch Lyrics)
 
     @ViewBuilder
-    private func compactUnderNotchView(innerWidth: CGFloat) -> some View {
+    private func compactNotchView(totalWidth: CGFloat, topRadius: CGFloat) -> some View {
         if state.timerRunning {
-            HStack(spacing: 6) {
+            notchWingRow(wingWidth: 34) {
                 Image(systemName: "timer")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.orange)
-                Spacer()
+            } right: {
                 Text(state.timerFormatted())
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
                     .foregroundColor(.orange)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 3)
         } else if state.track.isPlaying {
             if state.compactLyricsTicker, let line = state.currentLyricText, !line.isEmpty {
-                // Silky Apple Music–style smooth vertical gliding lyrics seamlessly attached to notch!
-                HStack(spacing: 8) {
-                    compactArtworkTile
+                // Top row: Artwork on LEFT of camera + Equalizer on RIGHT of camera
+                // Bottom row: Silky smooth vertical gliding lyrics cleanly below the camera!
+                let innerW = max(220, totalWidth - topRadius * 2)
+                let topWingW = max(22, (innerW - state.notchDeadZone - 16) / 2)
+                VStack(spacing: 0) {
+                    notchWingRow(wingWidth: topWingW) {
+                        compactArtworkWithBadge
+                    } right: {
+                        AudioWaveView(active: true, tint: state.accentColor)
+                    }
+
                     ZStack {
                         Text(line)
                             .font(.system(size: 11.5, weight: .medium))
@@ -401,47 +418,47 @@ struct IslandRootView: View {
                             .id("compact-lyric-\(state.activeLyricIndex)-\(line)")
                             .transition(.lyricGlide)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22, alignment: .center)
+                    .frame(width: innerW - 24, height: 22, alignment: .center)
                     .clipped()
                     .animation(.spring(response: 0.48, dampingFraction: 0.82), value: state.activeLyricIndex)
-
-                    HStack(spacing: 4) {
-                        if state.activePlayingCount > 1 { multiCountBadge }
-                        AudioWaveView(active: true, tint: state.accentColor)
-                    }
+                    .padding(.bottom, 6)
                 }
-                .padding(.horizontal, 11)
-                .padding(.bottom, 3)
             } else {
-                // Exact 156pt physical notch width — seamless straight continuation, 0px over Live Activities ^ chevron!
-                HStack(spacing: 6) {
-                    compactArtworkTile
-                    Text(state.track.title)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.88))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 3.5) {
-                        if state.activePlayingCount > 1 { multiCountBadge }
-                        AudioWaveView(active: true, tint: state.accentColor)
-                    }
+                // Classic LEFT (album art) & RIGHT (equalizer) notch wings at exact 28pt height!
+                // Compact 224pt width stops BEFORE the << / ^ menu bar chevron and 0px behind the camera.
+                notchWingRow(wingWidth: 22) {
+                    compactArtworkWithBadge
+                } right: {
+                    AudioWaveView(active: true, tint: state.accentColor)
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 3)
             }
         } else if state.power.percent <= 20 && !state.power.isPluggedIn {
-            HStack(spacing: 6) {
+            notchWingRow(wingWidth: 32) {
                 Image(systemName: "battery.25")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.red)
-                Spacer()
+            } right: {
                 Text("\(state.power.percent)%")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.red)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 3)
+        } else {
+            Color.clear.frame(width: state.notchWidth, height: state.notchHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var compactArtworkWithBadge: some View {
+        ZStack(alignment: .bottomTrailing) {
+            compactArtworkTile
+            if state.activePlayingCount > 1 {
+                Text("\(state.activePlayingCount)")
+                    .font(.system(size: 7.5, weight: .bold).monospacedDigit())
+                    .foregroundColor(.black)
+                    .frame(width: 10, height: 10)
+                    .background(Circle().fill(Color.white))
+                    .offset(x: 3, y: 2)
+            }
         }
     }
 

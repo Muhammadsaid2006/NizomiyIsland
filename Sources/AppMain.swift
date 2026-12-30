@@ -176,14 +176,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // Zone 1: Hardware Notch ONLY — leaves 6pt safety margin inside right edge so macOS 27.3's
-    // Live Activities chevron (^) immediately right of the notch NEVER triggers or loses clicks!
+    // Zone 1: Hardware Notch + Left Wing — keeps right trigger tucked inside the notch / right wing
+    // so hovering or clicking macOS 27.3's Live Activities chevron (^ / <<) NEVER triggers or loses clicks!
     private func pointerInHardwareNotch() -> Bool {
         guard let screen = targetScreen() else { return false }
         let loc = NSEvent.mouseLocation
         let sf = screen.frame
-        let leftX = sf.midX - state.notchWidth / 2 + 2
-        let rightX = sf.midX + state.notchWidth / 2 - 6
+        let leftExtent = max(state.notchWidth / 2, state.currentSize.width / 2)
+        // Strictly stop before the right-side menu bar chevron (<< / ^)
+        let rightExtent = state.isExpanded ? (state.currentSize.width / 2) : (state.notchWidth / 2 + 22)
+        let leftX = sf.midX - leftExtent
+        let rightX = sf.midX + rightExtent
         let rect = NSRect(
             x: leftX,
             y: sf.maxY - state.notchHeight,

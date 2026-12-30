@@ -125,10 +125,15 @@ final class IslandState: ObservableObject {
         track.isPlaying && compactLyricsTicker && (currentLyricText?.isEmpty == false)
     }
 
+    var notchDeadZone: CGFloat { notchWidth + 6 }
+
+    func symmetricWingWidth(wing: CGFloat) -> CGFloat {
+        notchDeadZone + wing * 2 + 18
+    }
+
     // Seamless bezel-connected size (y = 0 flush with MacBook lid).
-    // All resting/compact states keep width == notchWidth (156pt) so the notch extends cleanly downward
-    // with ZERO sideways overhang over macOS 27.3's Live Activities chevron (^), while wider transient/expanded
-    // states bloom smoothly from the top bezel with concave Apple ears!
+    // Resting playing/timer/power/caps sit on the LEFT and RIGHT wings at exact notchHeight (28pt),
+    // compact enough to stay clear of the right-side menu bar chevron (<< / ^) and 0px behind the camera!
     var currentSize: CGSize {
         if isExpanded {
             let h: CGFloat
@@ -157,36 +162,40 @@ final class IslandState: ObservableObject {
             case .audioRoute:
                 return CGSize(width: 306, height: notchHeight + 50)
             case .volume, .brightness:
-                return CGSize(width: 244, height: notchHeight + 32)
+                return CGSize(width: 240, height: notchHeight + 30)
             case .power:
-                return CGSize(width: notchWidth, height: notchHeight + 28)
-            case .timerDone, .capsLock:
-                return CGSize(width: notchWidth, height: notchHeight + 26)
+                return CGSize(width: symmetricWingWidth(wing: 32), height: notchHeight)
+            case .timerDone:
+                return CGSize(width: symmetricWingWidth(wing: 42), height: notchHeight)
+            case .capsLock:
+                return CGSize(width: symmetricWingWidth(wing: 34), height: notchHeight)
             }
         }
         if timerRunning {
-            return CGSize(width: notchWidth, height: notchHeight + 26)
+            return CGSize(width: symmetricWingWidth(wing: 34), height: notchHeight)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
                 let desiredW = min(404, max(284, CGFloat(line.count) * 6.8 + 86))
-                return CGSize(width: desiredW, height: notchHeight + 32)
+                return CGSize(width: desiredW, height: notchHeight + 28)
             }
-            // Exact physical notch width (156pt): seamless vertical extension, 0px over Live Activities ^ chevron!
-            return CGSize(width: notchWidth, height: notchHeight + 26)
+            // Classic sleek LEFT (artwork) + RIGHT (equalizer) notch wings at exact 28pt height!
+            // 162 + 22*2 + 18 = 224pt (+34pt each side -> clear of << chevron and 0px behind camera!)
+            return CGSize(width: symmetricWingWidth(wing: 22), height: notchHeight)
         }
         if power.percent <= 20 && !power.isPluggedIn {
-            return CGSize(width: notchWidth, height: notchHeight + 26)
+            return CGSize(width: symmetricWingWidth(wing: 32), height: notchHeight)
         }
         return CGSize(width: notchWidth, height: notchHeight)
     }
 
     var shapeTopRadius: CGFloat {
         let w = currentSize.width
-        if w <= notchWidth + 2 { return 0 } // Exact flush continuation of physical hardware notch
+        if w <= notchWidth + 2 { return 0 }
         if isExpanded { return 13 }
         if isShowingTallCard { return 11 }
-        return 9
+        if currentSize.height > notchHeight + 1 { return 9 }
+        return 6
     }
 
     var shapeBottomRadius: CGFloat {
@@ -212,7 +221,7 @@ final class IslandState: ObservableObject {
         if isExpanded || isShowingTallCard || isShowingCompactLyricsStrip {
             return Self.liquidExpandSpring
         }
-        if currentSize.height > notchHeight + 1 {
+        if currentSize.width > notchWidth + 1 || currentSize.height > notchHeight + 1 {
             return Self.liquidMorphSpring
         }
         return Self.liquidCollapseSpring
