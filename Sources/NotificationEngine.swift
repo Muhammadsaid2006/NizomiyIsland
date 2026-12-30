@@ -151,6 +151,8 @@ final class NotificationEngine {
         let key = "AXTrustedCheckOptionPrompt" as CFString
         let opts = [key: kCFBooleanTrue!] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
+        _ = CGRequestPostEventAccess()
+        _ = CGRequestListenEventAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

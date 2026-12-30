@@ -17,6 +17,9 @@ clang -O2 -shared -fobjc-arc \
 
 cp "$DIR/Bridge/media_bridge.pl" "$TMP_APP/Contents/Resources/media_bridge.pl"
 chmod +x "$TMP_APP/Contents/Resources/media_bridge.pl"
+if [ -f "$DIR/Assets/AppIcon.icns" ]; then
+    cp "$DIR/Assets/AppIcon.icns" "$TMP_APP/Contents/Resources/AppIcon.icns"
+fi
 
 echo "[2/4] Compiling NizomiyIsland v4.0 Swift 6 app (arm64)..."
 swiftc -O \
@@ -45,8 +48,16 @@ swiftc -O \
 cp "$DIR/Info.plist" "$TMP_APP/Contents/Info.plist"
 chmod +x "$TMP_APP/Contents/MacOS/NizomiyIsland"
 
-echo "[3/4] Ad-hoc signing..."
-codesign --force --deep --identifier uz.nizomiy.island --sign - "$TMP_APP"
+echo "[3/4] Code signing..."
+SIGN_ID="$(security find-identity -p codesigning ~/Library/Keychains/login.keychain-db 2>/dev/null | awk '/"NizomiyIsland Local Dev"/{print $2; exit}')"
+if [ -n "$SIGN_ID" ]; then
+    echo "   Using persistent local identity: $SIGN_ID (NizomiyIsland Local Dev)"
+    codesign --force --sign "$SIGN_ID" "$TMP_APP/Contents/Resources/libNizomiyMediaBridge.dylib"
+    codesign --force --options runtime --identifier uz.nizomiy.island --sign "$SIGN_ID" "$TMP_APP"
+else
+    echo "   Using ad-hoc signature (-)"
+    codesign --force --deep --identifier uz.nizomiy.island --sign - "$TMP_APP"
+fi
 
 echo "[4/4] Installing & launching..."
 pkill -x NizomiyIsland 2>/dev/null || true
@@ -56,6 +67,7 @@ sleep 0.5
 rm -rf "$APP"
 mv "$TMP_APP" "$APP"
 rm -rf "$DIR/build"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 
 open -a "$APP"
 sleep 1.5
