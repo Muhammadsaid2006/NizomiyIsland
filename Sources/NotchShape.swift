@@ -69,7 +69,7 @@ struct AudioWaveView: View {
     let tint: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.08, paused: !active)) { context in
+        TimelineView(.animation(minimumInterval: 0.14, paused: !active)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2) {
                 bar(active ? 0.28 + 0.72 * abs(sin(t * 5.6)) : 0.24)

@@ -18,12 +18,16 @@ clang -O2 -shared -fobjc-arc \
 cp "$DIR/Bridge/media_bridge.pl" "$TMP_APP/Contents/Resources/media_bridge.pl"
 chmod +x "$TMP_APP/Contents/Resources/media_bridge.pl"
 
-echo "[2/4] Compiling NizomiyIsland Swift 6 app (arm64)..."
+echo "[2/4] Compiling NizomiyIsland v3.0 Swift 6 app (arm64)..."
 swiftc -O \
     -target arm64-apple-macosx14.0 \
     -framework AppKit \
     -framework SwiftUI \
     -framework IOKit \
+    -framework IOBluetooth \
+    -framework CoreAudio \
+    -framework AudioToolbox \
+    -framework CoreGraphics \
     -framework Combine \
     -framework ApplicationServices \
     -framework ServiceManagement \
@@ -31,8 +35,8 @@ swiftc -O \
     "$DIR/Sources/Models.swift" \
     "$DIR/Sources/MediaRemoteClient.swift" \
     "$DIR/Sources/LyricsEngine.swift" \
-    "$DIR/Sources/NotificationMonitor.swift" \
-    "$DIR/Sources/PowerAndSystem.swift" \
+    "$DIR/Sources/NotificationEngine.swift" \
+    "$DIR/Sources/HardwareEventsEngine.swift" \
     "$DIR/Sources/IslandState.swift" \
     "$DIR/Sources/NotchShape.swift" \
     "$DIR/Sources/IslandViews.swift" \

@@ -49,7 +49,7 @@ struct TrackInfo: Equatable {
 
 struct LyricLine: Identifiable, Equatable {
     let id: Int
-    let time: Double // seconds (-1 for unsynced plain lines)
+    let time: Double
     let text: String
 }
 
@@ -82,14 +82,86 @@ struct NotificationBanner: Identifiable, Equatable {
     let id: UUID = UUID()
     let appName: String
     let bundleId: String
-    let title: String
-    let subtitle: String
-    let body: String
+    var title: String
+    var subtitle: String
+    var body: String
+    var isMutedByFocus: Bool = false
     let receivedAt: Date = Date()
 
     var dedupKey: String {
-        "\(appName)|\(title)|\(subtitle)|\(body)"
+        "\(bundleId.isEmpty ? appName : bundleId)|\(title)|\(body)"
     }
+}
+
+enum DeviceCategory: String, Equatable {
+    case airpodsPro = "AirPods Pro"
+    case airpodsMax = "AirPods Max"
+    case airpods = "AirPods"
+    case headphones = "Headphones"
+    case speaker = "Speaker"
+    case mouse = "Mouse"
+    case keyboard = "Keyboard"
+    case gameController = "Controller"
+    case bluetooth = "Bluetooth"
+
+    var symbolName: String {
+        switch self {
+        case .airpodsPro: return "airpodspro"
+        case .airpodsMax: return "airpodsmax"
+        case .airpods: return "airpods"
+        case .headphones: return "headphones"
+        case .speaker: return "hifispeaker.fill"
+        case .mouse: return "computermouse.fill"
+        case .keyboard: return "keyboard.fill"
+        case .gameController: return "gamecontroller.fill"
+        case .bluetooth: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+struct BluetoothDeviceAlert: Equatable {
+    var name: String
+    var address: String
+    var category: DeviceCategory
+    var connected: Bool
+    var batteryMain: Int? = nil
+    var batteryLeft: Int? = nil
+    var batteryRight: Int? = nil
+    var batteryCase: Int? = nil
+}
+
+struct VolumeHUDInfo: Equatable {
+    var level: Double // 0...1
+    var isMuted: Bool
+    var deviceName: String
+}
+
+struct BrightnessHUDInfo: Equatable {
+    var level: Double // 0...1
+}
+
+struct DriveHUDInfo: Equatable {
+    var name: String
+    var path: String
+    var mounted: Bool
+}
+
+struct DownloadHUDInfo: Equatable {
+    var fileName: String
+    var filePath: String
+}
+
+// Unified transient HUD event rendered smoothly in the notch when an OS/hardware action occurs
+enum TransientHUD: Equatable {
+    case power(pluggedIn: Bool, percent: Int)
+    case bluetooth(BluetoothDeviceAlert)
+    case audioRoute(name: String, category: DeviceCategory)
+    case volume(VolumeHUDInfo)
+    case brightness(BrightnessHUDInfo)
+    case capsLock(enabled: Bool)
+    case drive(DriveHUDInfo)
+    case download(DownloadHUDInfo)
+    case timerDone
 }
 
 struct PowerInfo: Equatable {
@@ -107,62 +179,86 @@ struct SystemStats: Equatable {
     var uptimeText: String = "—"
 }
 
-// MARK: - Helpers
+// MARK: - Formatting & Visual Helpers
 
 func formatDuration(_ seconds: Double) -> String {
     guard seconds.isFinite && seconds >= 0 else { return "0:00" }
     let total = Int(seconds)
-    let m = total / 60
-    let s = total % 60
-    return String(format: "%d:%02d", m, s)
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+func inferDeviceCategory(name: String, minorType: String = "", productID: String = "", cod: UInt32 = 0) -> DeviceCategory {
+    let lower = name.lowercased()
+    let minor = minorType.lowercased()
+    let pid = productID.lowercased()
+
+    if lower.contains("airpods pro") || pid == "0x200e" || pid == "0x2014" || pid == "0x2024" {
+        return .airpodsPro
+    }
+    if lower.contains("airpods max") || pid == "0x200a" || pid == "0x201f" {
+        return .airpodsMax
+    }
+    if lower.contains("airpods") || pid == "0x2002" || pid == "0x200f" || pid == "0x2013" || pid == "0x2019" {
+        return .airpods
+    }
+    if lower.contains("headphone") || lower.contains("buds") || lower.contains("beats") || lower.contains("sony wh") || lower.contains("xm") || minor.contains("headset") || minor.contains("headphone") {
+        return .headphones
+    }
+    if lower.contains("speaker") || lower.contains("homepod") || minor.contains("speaker") {
+        return .speaker
+    }
+    if lower.contains("mouse") || lower.contains("mx master") || minor.contains("mouse") {
+        return .mouse
+    }
+    if lower.contains("keyboard") || minor.contains("keyboard") {
+        return .keyboard
+    }
+    if lower.contains("xbox") || lower.contains("dualsense") || lower.contains("dualshock") || lower.contains("controller") || minor.contains("gamepad") {
+        return .gameController
+    }
+    // Check Bluetooth CoD major class (Audio/Video = 0x0400)
+    if ((cod >> 8) & 0x1F) == 0x04 {
+        return .headphones
+    }
+    return .bluetooth
 }
 
 func extractAccentColor(from image: NSImage?) -> Color {
     guard let image = image,
           let tiff = image.tiffRepresentation,
           let rep = NSBitmapImageRep(data: tiff) else {
-        return Color(red: 0.25, green: 0.85, blue: 0.55)
+        return Color.white
     }
 
     let w = rep.pixelsWide
     let h = rep.pixelsHigh
-    guard w > 0, h > 0 else { return Color.green }
+    guard w > 0, h > 0 else { return Color.white }
 
-    var rSum: Double = 0
-    var gSum: Double = 0
-    var bSum: Double = 0
-    var count: Double = 0
-
-    let stepX = max(1, w / 16)
-    let stepY = max(1, h / 16)
+    var rSum: Double = 0, gSum: Double = 0, bSum: Double = 0, count: Double = 0
+    let stepX = max(1, w / 14)
+    let stepY = max(1, h / 14)
 
     for y in stride(from: 0, to: h, by: stepY) {
         for x in stride(from: 0, to: w, by: stepX) {
             guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-            let brightness = Double(c.brightnessComponent)
-            let saturation = Double(c.saturationComponent)
-            if brightness > 0.2 && brightness < 0.92 && saturation > 0.22 {
-                let weight = 0.5 + saturation * 1.5
-                rSum += Double(c.redComponent) * weight
-                gSum += Double(c.greenComponent) * weight
-                bSum += Double(c.blueComponent) * weight
-                count += weight
+            let br = Double(c.brightnessComponent)
+            let sat = Double(c.saturationComponent)
+            if br > 0.22 && br < 0.92 && sat > 0.22 {
+                let wt = 0.5 + sat * 1.5
+                rSum += Double(c.redComponent) * wt
+                gSum += Double(c.greenComponent) * wt
+                bSum += Double(c.blueComponent) * wt
+                count += wt
             }
         }
     }
 
-    guard count > 0 else { return Color(red: 0.35, green: 0.82, blue: 1.0) }
-    var r = rSum / count
-    var g = gSum / count
-    var b = bSum / count
-
-    // Boost vibrancy slightly so it glows nicely on pure black
+    guard count > 0 else { return Color.white }
+    var r = rSum / count, g = gSum / count, b = bSum / count
     let maxC = max(r, max(g, b))
-    if maxC > 0 && maxC < 0.78 {
-        let boost = 0.78 / maxC
-        r = min(1.0, r * boost)
-        g = min(1.0, g * boost)
-        b = min(1.0, b * boost)
+    if maxC > 0 && maxC < 0.82 {
+        let boost = 0.82 / maxC
+        r = min(1.0, r * boost); g = min(1.0, g * boost); b = min(1.0, b * boost)
     }
     return Color(red: r, green: g, blue: b)
 }

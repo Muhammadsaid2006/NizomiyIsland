@@ -1,20 +1,24 @@
 # NizomiyIsland
 
-A fast, ultra-lightweight, native Swift **Dynamic Island** for notched MacBooks (macOS 14+ / Apple Silicon).
+A native Swift 6 **Dynamic Island** for notched MacBooks (macOS 14–27+ / Apple Silicon) built for zero bloat, buttery Apple spring physics, and instant reaction to every system action.
 
-## Features
+## Features (v3.0)
 
-- **Universal Now Playing (Any App):** Captures live track metadata, album art, dominant accent color, timeline progress, and playback controls from **Yandex Music, Google Chrome / YouTube, Spotify, Apple Music, Safari, VLC**, and any macOS player via a custom `MediaRemote` Objective-C bridge.
-- **4-Source Synced Lyrics Engine:** Automatically cleans YouTube/browser titles (plus Deezer normalization) and searches across 4 major lyrics databases:
-  1. **LRCLIB**
-  2. **Musixmatch**
-  3. **NetEase Cloud Music**
-  4. **Kugou Music**
-  - Dedicated **Lyrics** toggle right next to the track, auto-scrolling synced lyrics with source badge, local disk cache, optional compact lyrics ticker in the closed notch, and **`-1s / +1s` sync offset** buttons for YouTube music video intros.
-- **Universal App Notifications:** Intercepts live macOS notifications from **Telegram, AyuGram, WhatsApp, Messages, Chrome, Mail, Slack**, and any app via macOS `NotificationCenter` Accessibility (`AXObserver`), displaying an animated pill with real app icon and click-to-open action.
-- **0ms Hardware Charging Flash:** Uses `IOKit` (`IOPSNotificationCreateRunLoopSource`) to trigger an instant charging indicator the moment MagSafe or USB-C connects.
-- **Timer & System Monitor:** Built-in Pomodoro/countdown timer (`1m / 5m / 15m / 25m`) and on-demand CPU, RAM, Disk, and Uptime monitor (zero background polling when collapsed).
-- **Smooth iOS Spring Physics:** Custom concave-ear notch geometry with hover dwell & exit hysteresis, Pin-open support, and near-zero idle CPU.
+- **Dual-Engine Universal Notifications:**
+  - **Engine A (Zero-Permission Unified Stream):** Captures incoming notifications from **Telegram, AyuGram, WhatsApp, Chrome, Mail, Messages, Slack, and any macOS app** within ~50ms via `usernoted` — works out of the box **even with Focus / Do Not Disturb enabled** and **without Accessibility permissions**.
+  - **Engine B (Live Banner Enricher):** When Accessibility is enabled and Focus is off, enriches live banners with full sender name and message body, with click-to-open app action and alert history.
+- **AirPods & Bluetooth Device HUD:** Instant connect/disconnect animations for **AirPods Pro, AirPods Max, AirPods, headphones, mice, keyboards, and game controllers** via `IOBluetooth`, with live **Left / Right / Case** battery pills.
+- **Instant Hardware & OS Action HUDs (Event-Driven, ~0% Idle CPU):**
+  - **Volume & Mute** (`CoreAudio` property listeners)
+  - **Display Brightness** (`DisplayServices` native change notifications)
+  - **Audio Output Switching** (Speakers ↔ AirPods ↔ Headphones)
+  - **0ms Hardware Charging Flash** (`IOKit` power interrupt)
+  - **External Drive / USB Mount & Eject** (click to open in Finder)
+  - **Download Complete Alerts** (`~/Downloads` `DispatchSource` watcher — click to reveal in Finder)
+  - **Caps Lock ON/OFF** indicator
+- **Universal Now Playing (Any App):** Captures live track metadata, album artwork, scrubbable timeline, and transport controls from **Yandex Music, Google Chrome / YouTube, Spotify, Apple Music, Safari, VLC**, and any macOS player via a custom `MediaRemote` Objective-C bridge.
+- **4-Source Synced Lyrics Engine:** Automatic YouTube/browser title cleaner + Deezer normalizer searching **LRCLIB**, **Musixmatch**, **NetEase Cloud Music**, and **Kugou Music**, with Apple Music-style vertical fade mask, local disk cache, optional compact notch lyrics ticker, and **`-1s / 0s / +1s` sync offset** for music video intros.
+- **Pure Apple Matte OLED Design:** Seamless cubic-Bezier concave top ears, zero neon glow or outline artifacts, native **SF Pro** typography with tabular digits, single unified spring physics, Timer (`1m / 5m / 15m / 25m`), and on-demand CPU/Memory/Disk monitor.
 
 ## Build & Install (No Xcode Required)
 
@@ -24,8 +28,6 @@ Requires macOS Command Line Tools (`xcode-select --install`) on Apple Silicon:
 chmod +x build.sh
 ./build.sh
 ```
-
-This compiles `Bridge/MediaBridge.m` and all Swift 6 sources under `Sources/`, bundles `/Applications/NizomiyIsland.app`, ad-hoc signs it, and launches it.
 
 ## License
 

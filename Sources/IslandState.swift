@@ -4,8 +4,9 @@ import SwiftUI
 
 @MainActor
 final class IslandState: ObservableObject {
-    // Unified Spring Physics (single source of truth — smooth, critically damped, zero jitter)
-    static let morphSpring = Animation.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.08)
+    // Single Apple-calibrated spring curve for smooth, zero-jitter morphing
+    static let morphSpring = Animation.spring(response: 0.34, dampingFraction: 0.85, blendDuration: 0.08)
+    static let expandedWidth: CGFloat = 436
 
     // UI State
     @Published var isExpanded: Bool = false
@@ -15,8 +16,11 @@ final class IslandState: ObservableObject {
     @Published var compactLyricsTicker: Bool = UserDefaults.standard.bool(forKey: "compactLyricsTicker") {
         didSet { UserDefaults.standard.set(compactLyricsTicker, forKey: "compactLyricsTicker") }
     }
+    @Published var enableSystemHUDs: Bool = UserDefaults.standard.object(forKey: "enableSystemHUDs") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(enableSystemHUDs, forKey: "enableSystemHUDs") }
+    }
 
-    // Geometry (exact MacBook Air / Pro notch dimensions)
+    // Hardware Notch Geometry
     @Published var notchWidth: CGFloat = 156
     @Published var notchHeight: CGFloat = 28
 
@@ -33,40 +37,34 @@ final class IslandState: ObservableObject {
     private var trackOffsets: [String: Double] = [:]
     private var lyricsTask: Task<Void, Never>?
 
-    // Universal Notifications
+    // Dual-Engine Universal Notifications
     @Published var activeNotification: NotificationBanner? = nil
     @Published var activeNotificationIcon: NSImage? = nil
     @Published var notificationHistory: [NotificationBanner] = []
-    @Published var notificationsTrusted: Bool = AXIsProcessTrusted()
-    @Published var notificationCenterPid: pid_t = 0
+    @Published var notifLogStreamActive: Bool = false
+    @Published var notifAXTrusted: Bool = AXIsProcessTrusted()
 
-    // Power / Charging
+    // Unified Transient Hardware / Action HUD
+    @Published var activeHUD: TransientHUD? = nil
+    private var hudDismissItem: DispatchWorkItem?
+    private var notifDismissItem: DispatchWorkItem?
+
+    // Power / Timer / System
     @Published var power: PowerInfo = PowerInfo()
-    @Published var showingPowerBanner: Bool = false
-
-    // Timer
     @Published var timerTotal: Int = 0
     @Published var timerRemaining: Int = 0
     @Published var timerRunning: Bool = false
-    @Published var showingTimerDone: Bool = false
-
-    // System + Clock
     @Published var stats: SystemStats = SystemStats()
     @Published var clockText: String = ""
     @Published var dateText: String = ""
 
     // Subsystems
     private var mediaClient: MediaRemoteClient?
-    private var powerMonitor: PowerMonitor?
-    private var notificationMonitor: NotificationMonitor?
-    private let sampler = SystemSampler()
+    private var notifEngine: NotificationEngine?
+    private let hardware = HardwareEventsEngine()
 
-    // Timers / debounce
     private var fastTickTimer: Timer?
     private var slowTickTimer: Timer?
-    private var bannerDismissItem: DispatchWorkItem?
-    private var powerDismissItem: DispatchWorkItem?
-    private var timerDoneDismissItem: DispatchWorkItem?
 
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
@@ -75,27 +73,38 @@ final class IslandState: ObservableObject {
         let f = DateFormatter(); f.dateFormat = "EEE, MMM d"; return f
     }()
 
-    // MARK: - Dynamic Island Sizing
-
-    static let expandedWidth: CGFloat = 432
+    // MARK: - Priority Size Calculation
 
     var currentSize: CGSize {
         if isExpanded {
-            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 344 : 186
+            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 346 : 188
             return CGSize(width: Self.expandedWidth, height: h)
         }
         if activeNotification != nil {
-            return CGSize(width: 356, height: 66)
+            return CGSize(width: 360, height: 68)
         }
-        if showingPowerBanner || showingTimerDone {
-            return CGSize(width: notchWidth + 134, height: notchHeight)
+        if let hud = activeHUD {
+            switch hud {
+            case .bluetooth:
+                return CGSize(width: 332, height: 66)
+            case .drive, .download:
+                return CGSize(width: 328, height: 62)
+            case .audioRoute:
+                return CGSize(width: 300, height: 58)
+            case .volume, .brightness:
+                return CGSize(width: notchWidth + 168, height: notchHeight)
+            case .power, .timerDone:
+                return CGSize(width: notchWidth + 136, height: notchHeight)
+            case .capsLock:
+                return CGSize(width: notchWidth + 114, height: notchHeight)
+            }
         }
         if timerRunning {
             return CGSize(width: notchWidth + 116, height: notchHeight)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
-                let targetW = min(432, max(notchWidth + 180, CGFloat(line.count) * 6.5 + notchWidth + 76))
+                let targetW = min(Self.expandedWidth, max(notchWidth + 180, CGFloat(line.count) * 6.5 + notchWidth + 76))
                 return CGSize(width: targetW, height: notchHeight)
             }
             return CGSize(width: notchWidth + 88, height: notchHeight)
@@ -104,6 +113,18 @@ final class IslandState: ObservableObject {
             return CGSize(width: notchWidth + 88, height: notchHeight)
         }
         return CGSize(width: notchWidth, height: notchHeight)
+    }
+
+    var isShowingTallCard: Bool {
+        if isExpanded { return false }
+        if activeNotification != nil { return true }
+        if let hud = activeHUD {
+            switch hud {
+            case .bluetooth, .drive, .download, .audioRoute: return true
+            default: return false
+            }
+        }
+        return false
     }
 
     var currentLyricText: String? {
@@ -117,14 +138,47 @@ final class IslandState: ObservableObject {
     func start() {
         updateClock()
 
-        powerMonitor = PowerMonitor { [weak self] info, pluggedChanged in
+        // 1. Hardware & OS Actions Engine
+        hardware.onPowerUpdate = { [weak self] info, changed in
             guard let self = self else { return }
             self.power = info
-            if pluggedChanged {
-                self.triggerPowerFlash()
+            if changed && self.enableSystemHUDs {
+                self.showHUD(.power(pluggedIn: info.isPluggedIn, percent: info.percent), duration: 3.2)
             }
         }
+        hardware.onBluetoothEvent = { [weak self] alert in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.bluetooth(alert), duration: 4.0)
+        }
+        hardware.onAudioRouteChanged = { [weak self] name, category in
+            guard let self = self, self.enableSystemHUDs else { return }
+            // Avoid double-flashing if an AirPods/Bluetooth connect card is already visible
+            if case .bluetooth = self.activeHUD { return }
+            self.showHUD(.audioRoute(name: name, category: category), duration: 3.0)
+        }
+        hardware.onVolumeChanged = { [weak self] info in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.volume(info), duration: 1.8)
+        }
+        hardware.onBrightnessChanged = { [weak self] info in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.brightness(info), duration: 1.8)
+        }
+        hardware.onCapsLockChanged = { [weak self] on in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.capsLock(enabled: on), duration: 1.6)
+        }
+        hardware.onDriveEvent = { [weak self] info in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.drive(info), duration: 3.8)
+        }
+        hardware.onDownloadFinished = { [weak self] info in
+            guard let self = self, self.enableSystemHUDs else { return }
+            self.showHUD(.download(info), duration: 4.5)
+        }
+        hardware.start()
 
+        // 2. Universal Now Playing Bridge
         mediaClient = MediaRemoteClient { [weak self] info, newArt, cleared in
             Task { @MainActor in
                 self?.handleMediaUpdate(info, newArtwork: newArt, artworkCleared: cleared)
@@ -132,36 +186,77 @@ final class IslandState: ObservableObject {
         }
         mediaClient?.start()
 
-        notificationMonitor = NotificationMonitor(
-            onBanner: { [weak self] banner in
+        // 3. Dual-Engine Universal Notification Engine
+        notifEngine = NotificationEngine(
+            onNewBanner: { [weak self] banner in
                 self?.presentNotification(banner)
             },
-            onStatusChanged: { [weak self] trusted, pid in
-                self?.notificationsTrusted = trusted
-                self?.notificationCenterPid = pid
+            onEnrichBanner: { [weak self] bundleOrApp, title, subtitle, body in
+                self?.enrichOrPresentNotification(bundleOrApp: bundleOrApp, title: title, subtitle: subtitle, body: body)
+            },
+            onStatusChanged: { [weak self] logActive, axTrusted in
+                self?.notifLogStreamActive = logActive
+                self?.notifAXTrusted = axTrusted
             }
         )
-        notificationMonitor?.start()
+        notifEngine?.start()
 
+        // 4. Tick Loops
         slowTickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleSlowTick()
-            }
+            Task { @MainActor in self?.handleSlowTick() }
         }
-
-        fastTickTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleFastTick()
-            }
+        fastTickTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.handleFastTick() }
         }
     }
 
     func shutdown() {
         fastTickTimer?.invalidate()
         slowTickTimer?.invalidate()
+        hardware.stop()
         mediaClient?.stop()
-        notificationMonitor?.stop()
+        notifEngine?.stop()
         lyricsTask?.cancel()
+    }
+
+    // MARK: - Unified Transient HUD Presentation
+
+    func showHUD(_ hud: TransientHUD, duration: TimeInterval) {
+        guard !isExpanded else { return }
+        hudDismissItem?.cancel()
+        withAnimation(Self.morphSpring) {
+            activeHUD = hud
+        }
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                withAnimation(Self.morphSpring) {
+                    self?.activeHUD = nil
+                }
+            }
+        }
+        hudDismissItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+    }
+
+    func dismissHUD() {
+        hudDismissItem?.cancel()
+        withAnimation(Self.morphSpring) {
+            activeHUD = nil
+        }
+    }
+
+    func handleHUDTap() {
+        guard let hud = activeHUD else { return }
+        switch hud {
+        case .drive(let info) where info.mounted:
+            NSWorkspace.shared.open(URL(fileURLWithPath: info.path))
+            dismissHUD()
+        case .download(let info):
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: info.filePath)])
+            dismissHUD()
+        default:
+            dismissHUD()
+        }
     }
 
     // MARK: - Media & 4-Source Lyrics
@@ -201,10 +296,7 @@ final class IslandState: ObservableObject {
 
     func fetchLyricsForCurrentTrack() {
         let current = track
-        guard current.isAvailable else {
-            lyricsState = .idle
-            return
-        }
+        guard current.isAvailable else { lyricsState = .idle; return }
         lyricsTask?.cancel()
         lyricsState = .loading
         activeLyricIndex = -1
@@ -227,17 +319,13 @@ final class IslandState: ObservableObject {
 
     func adjustLyricsOffset(_ delta: Double) {
         lyricsOffsetSeconds = max(-30, min(30, lyricsOffsetSeconds + delta))
-        if track.isAvailable {
-            trackOffsets[track.trackKey] = lyricsOffsetSeconds
-        }
+        if track.isAvailable { trackOffsets[track.trackKey] = lyricsOffsetSeconds }
         updateActiveLyricIndex()
     }
 
     func resetLyricsOffset() {
         lyricsOffsetSeconds = 0
-        if track.isAvailable {
-            trackOffsets[track.trackKey] = 0
-        }
+        if track.isAvailable { trackOffsets[track.trackKey] = 0 }
         updateActiveLyricIndex()
     }
 
@@ -249,15 +337,9 @@ final class IslandState: ObservableObject {
         let adjusted = liveElapsed - lyricsOffsetSeconds + 0.25
         var idx = -1
         for i in 0..<bundle.lines.count {
-            if bundle.lines[i].time <= adjusted {
-                idx = i
-            } else {
-                break
-            }
+            if bundle.lines[i].time <= adjusted { idx = i } else { break }
         }
-        if idx != activeLyricIndex {
-            activeLyricIndex = idx
-        }
+        if idx != activeLyricIndex { activeLyricIndex = idx }
     }
 
     func playPause() { mediaClient?.sendCommand("playpause") }
@@ -270,31 +352,24 @@ final class IslandState: ObservableObject {
     }
 
     func selectTab(_ tab: IslandTab) {
-        withAnimation(Self.morphSpring) {
-            selectedTab = tab
-        }
+        withAnimation(Self.morphSpring) { selectedTab = tab }
     }
 
     func toggleLyricsDrawer() {
-        withAnimation(Self.morphSpring) {
-            showLyricsDrawer.toggle()
-        }
+        withAnimation(Self.morphSpring) { showLyricsDrawer.toggle() }
         if showLyricsDrawer && track.isAvailable {
-            if case .idle = lyricsState {
-                fetchLyricsForCurrentTrack()
-            }
+            if case .idle = lyricsState { fetchLyricsForCurrentTrack() }
         }
     }
 
-    // MARK: - Notifications
+    // MARK: - Dual-Engine Notifications
 
     func presentNotification(_ banner: NotificationBanner) {
-        bannerDismissItem?.cancel()
+        notifDismissItem?.cancel()
         notificationHistory.insert(banner, at: 0)
-        if notificationHistory.count > 12 {
-            notificationHistory.removeLast()
-        }
-        activeNotificationIcon = notificationMonitor?.iconForBanner(banner)
+        if notificationHistory.count > 16 { notificationHistory.removeLast() }
+        activeNotificationIcon = notifEngine?.iconForBanner(banner)
+
         withAnimation(Self.morphSpring) {
             activeNotification = banner
         }
@@ -306,92 +381,103 @@ final class IslandState: ObservableObject {
                 }
             }
         }
-        bannerDismissItem = item
+        notifDismissItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.8, execute: item)
     }
 
-    func dismissNotification() {
-        bannerDismissItem?.cancel()
-        withAnimation(Self.morphSpring) {
-            activeNotification = nil
+    func enrichOrPresentNotification(bundleOrApp: String, title: String, subtitle: String, body: String) {
+        // If Engine A just presented a notification from the same app within the last 3s, upgrade its text in place!
+        if var current = activeNotification,
+           Date().timeIntervalSince(current.receivedAt) < 3.5,
+           (current.bundleId.caseInsensitiveCompare(bundleOrApp) == .orderedSame ||
+            current.appName.caseInsensitiveCompare(bundleOrApp) == .orderedSame ||
+            current.appName.caseInsensitiveCompare(title) == .orderedSame) {
+            current.title = title
+            current.subtitle = subtitle
+            current.body = body
+            current.isMutedByFocus = false
+            activeNotification = current
+            if let idx = notificationHistory.firstIndex(where: { $0.id == current.id }) {
+                notificationHistory[idx] = current
+            }
+            return
         }
+
+        let resolved = notifEngine?.resolveApp(named: bundleOrApp)
+        let banner = NotificationBanner(
+            appName: resolved?.name ?? bundleOrApp,
+            bundleId: resolved?.bundleId ?? (bundleOrApp.contains(".") ? bundleOrApp : ""),
+            title: title,
+            subtitle: subtitle,
+            body: body
+        )
+        presentNotification(banner)
+    }
+
+    func dismissNotification() {
+        notifDismissItem?.cancel()
+        withAnimation(Self.morphSpring) { activeNotification = nil }
     }
 
     func openActiveNotification() {
         guard let banner = activeNotification else { return }
-        notificationMonitor?.activateApp(for: banner)
+        notifEngine?.activateApp(for: banner)
         dismissNotification()
     }
 
     func openNotification(_ banner: NotificationBanner) {
-        notificationMonitor?.activateApp(for: banner)
+        notifEngine?.activateApp(for: banner)
     }
 
     func requestNotificationPermission() {
-        notificationMonitor?.requestAccessibilityPrompt()
+        notifEngine?.requestAccessibilityPrompt()
     }
 
-    func triggerSimulatedNotification() {
-        let sample = NotificationBanner(
-            appName: "Telegram",
-            bundleId: "ru.keepcoder.Telegram",
-            title: "Telegram",
-            subtitle: "",
-            body: "Incoming app alerts appear seamlessly in your Dynamic Island."
-        )
-        presentNotification(sample)
-    }
+    // MARK: - Live Testers
 
     func triggerRealSystemNotification() {
-        notificationMonitor?.sendRealSystemTestNotification()
+        notifEngine?.sendRealSystemTestNotification()
     }
 
-    // MARK: - Expand / Collapse / Power / Timer
+    func triggerAirPodsDemo() {
+        let demo = BluetoothDeviceAlert(
+            name: "AirPods Pro",
+            address: "00:00:00:00:00:00",
+            category: .airpodsPro,
+            connected: true,
+            batteryLeft: 95,
+            batteryRight: 92,
+            batteryCase: 78
+        )
+        showHUD(.bluetooth(demo), duration: 4.0)
+    }
+
+    func triggerPowerDemo() {
+        showHUD(.power(pluggedIn: true, percent: power.percent), duration: 3.2)
+    }
+
+    // MARK: - Expand / Timer
 
     func setExpanded(_ value: Bool) {
         guard isExpanded != value else { return }
         if value {
             updateClock()
-            stats = sampler.sample()
+            stats = hardware.sampleSystemStats()
             liveElapsed = track.interpolatedElapsed()
             updateActiveLyricIndex()
         }
-        withAnimation(Self.morphSpring) {
-            isExpanded = value
-        }
-    }
-
-    func triggerPowerFlash() {
-        powerDismissItem?.cancel()
-        withAnimation(Self.morphSpring) {
-            showingPowerBanner = true
-        }
-        let item = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                withAnimation(Self.morphSpring) {
-                    self?.showingPowerBanner = false
-                }
-            }
-        }
-        powerDismissItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: item)
+        withAnimation(Self.morphSpring) { isExpanded = value }
     }
 
     func startTimer(minutes: Int) {
-        timerDoneDismissItem?.cancel()
-        showingTimerDone = false
         timerTotal = minutes * 60
         timerRemaining = timerTotal
-        withAnimation(Self.morphSpring) {
-            timerRunning = true
-        }
+        withAnimation(Self.morphSpring) { timerRunning = true }
     }
 
     func toggleTimer() {
         guard timerTotal > 0 else { return }
-        withAnimation(Self.morphSpring) {
-            timerRunning.toggle()
-        }
+        withAnimation(Self.morphSpring) { timerRunning.toggle() }
     }
 
     func resetTimer() {
@@ -399,7 +485,6 @@ final class IslandState: ObservableObject {
             timerRunning = false
             timerTotal = 0
             timerRemaining = 0
-            showingTimerDone = false
         }
     }
 
@@ -424,28 +509,16 @@ final class IslandState: ObservableObject {
     private func handleSlowTick() {
         if isExpanded {
             updateClock()
-            stats = sampler.sample()
+            stats = hardware.sampleSystemStats()
         }
         if timerRunning {
             if timerRemaining > 0 {
                 timerRemaining -= 1
             } else {
-                withAnimation(Self.morphSpring) {
-                    timerRunning = false
-                    timerTotal = 0
-                    showingTimerDone = true
-                }
+                timerRunning = false
+                timerTotal = 0
                 NSSound(named: "Glass")?.play()
-                timerDoneDismissItem?.cancel()
-                let item = DispatchWorkItem { [weak self] in
-                    Task { @MainActor in
-                        withAnimation(Self.morphSpring) {
-                            self?.showingTimerDone = false
-                        }
-                    }
-                }
-                timerDoneDismissItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: item)
+                showHUD(.timerDone, duration: 4.0)
             }
         }
     }

@@ -37,7 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var collapseWorkItem: DispatchWorkItem?
     private var lastEvalTime: CFAbsoluteTime = 0
 
-    // Panel larger than max expanded island + shadow so shadows never clip
     private let panelWidth: CGFloat = 520
     private let panelHeight: CGFloat = 400
 
@@ -108,8 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Open / Close Island", action: #selector(toggleIsland), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Toggle Synced Lyrics", action: #selector(toggleLyrics), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Send Real macOS Notification Test", action: #selector(sendRealNotif), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Preview Notification Pill", action: #selector(testNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Send Real macOS Notification", action: #selector(sendRealNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Preview AirPods Connect", action: #selector(testAirPods), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Test Charging Flash", action: #selector(testCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem(_:)), keyEquivalent: "")
@@ -121,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = item
     }
 
-    // MARK: - Smooth, Flicker-Free Hover & Click Engine
+    // MARK: - Smooth Hover & Click State Machine
 
     private func setupPointerEngine() {
         let throttledCheck: () -> Void = { [weak self] in
@@ -145,8 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.collapseWorkItem?.cancel()
                     self.collapseWorkItem = nil
                     self.state.setExpanded(false)
-                } else if !self.state.isExpanded && self.state.activeNotification == nil && self.pointerInNotchTrigger() {
-                    // Instant click-to-open on the notch
+                } else if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInNotchTrigger() {
                     self.expandWorkItem?.cancel()
                     self.expandWorkItem = nil
                     self.state.setExpanded(true)
@@ -187,19 +185,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             collapseWorkItem?.cancel()
             collapseWorkItem = nil
 
-            if state.activeNotification == nil && pointerInNotchTrigger() {
+            // Don't auto-expand over an interactive notification or AirPods/Drive/Download card so user can tap it
+            if !state.isShowingTallCard && pointerInNotchTrigger() {
                 if expandWorkItem == nil {
                     let item = DispatchWorkItem { [weak self] in
                         Task { @MainActor in
                             guard let self = self else { return }
                             self.expandWorkItem = nil
-                            if !self.state.isExpanded && self.state.activeNotification == nil && self.pointerInNotchTrigger() {
+                            if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInNotchTrigger() {
                                 self.state.setExpanded(true)
                             }
                         }
                     }
                     expandWorkItem = item
-                    // 120ms intentional hover dwell avoids accidental opens while sweeping across menu bar
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
                 }
             } else {
@@ -210,7 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             expandWorkItem?.cancel()
             expandWorkItem = nil
 
-            // Generous exit hysteresis so hovering tabs/scrubber/lyrics never flickers closed
             let keepOpen = state.isPinnedOpen || pointerInIsland(paddingX: 24, paddingBottom: 24)
             if keepOpen {
                 collapseWorkItem?.cancel()
@@ -242,36 +239,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !state.isExpanded {
             state.isPinnedOpen = true
             state.setExpanded(true)
-            if !state.showLyricsDrawer {
-                state.toggleLyricsDrawer()
-            }
+            if !state.showLyricsDrawer { state.toggleLyricsDrawer() }
         } else {
             state.toggleLyricsDrawer()
         }
     }
 
     @objc private func sendRealNotif() {
-        state.isPinnedOpen = false
-        state.setExpanded(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            self.state.triggerRealSystemNotification()
-        }
+        state.isPinnedOpen = false; state.setExpanded(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.state.triggerRealSystemNotification() }
     }
 
-    @objc private func testNotif() {
-        state.isPinnedOpen = false
-        state.setExpanded(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            self.state.triggerSimulatedNotification()
-        }
+    @objc private func testAirPods() {
+        state.isPinnedOpen = false; state.setExpanded(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.state.triggerAirPodsDemo() }
     }
 
     @objc private func testCharging() {
-        state.isPinnedOpen = false
-        state.setExpanded(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            self.state.triggerPowerFlash()
-        }
+        state.isPinnedOpen = false; state.setExpanded(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.state.triggerPowerDemo() }
     }
 
     @objc private func toggleLoginItem(_ sender: NSMenuItem) {

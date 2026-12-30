@@ -6,24 +6,24 @@ struct IslandRootView: View {
 
     var body: some View {
         let size = state.currentSize
-        let isBanner = !state.isExpanded && state.activeNotification != nil
+        let tallCard = state.isShowingTallCard
         let shape = DynamicIslandShape(
-            topRadius: state.isExpanded ? 12 : (isBanner ? 10 : 6),
-            bottomRadius: state.isExpanded ? 24 : (isBanner ? 20 : 10)
+            topRadius: state.isExpanded ? 12 : (tallCard ? 10 : 6),
+            bottomRadius: state.isExpanded ? 24 : (tallCard ? 20 : 10)
         )
 
         ZStack(alignment: .top) {
-            // Pure OLED matte black shell — ZERO neon glow, ZERO border outline
+            // Pure Apple OLED matte black shell — zero neon glow, zero colored border
             shape
                 .fill(Color.black)
                 .shadow(
-                    color: Color.black.opacity(state.isExpanded ? 0.48 : (isBanner ? 0.36 : 0.0)),
+                    color: Color.black.opacity(state.isExpanded ? 0.48 : (tallCard ? 0.36 : 0.0)),
                     radius: state.isExpanded ? 20 : 12,
                     x: 0,
                     y: state.isExpanded ? 10 : 6
                 )
 
-            // Fixed-width inner layers clipped to the morphing shape so content NEVER squishes or jumps
+            // Fixed-width content layers cleanly masked inside morphing shape (zero text reflow / jump)
             ZStack(alignment: .top) {
                 if state.isExpanded {
                     expandedBody
@@ -33,12 +33,15 @@ struct IslandRootView: View {
                         .transition(.opacity)
                 } else if let banner = state.activeNotification {
                     notificationBannerView(banner)
-                        .frame(width: 318, alignment: .leading)
+                        .frame(width: 322, alignment: .leading)
                         .padding(.top, state.notchHeight - 4)
                         .padding(.bottom, 8)
                         .transition(.opacity)
+                } else if let hud = state.activeHUD {
+                    transientHUDView(hud, totalWidth: size.width)
+                        .transition(.opacity)
                 } else {
-                    compactWingsView
+                    compactIdleWingsView
                         .frame(width: max(state.notchWidth, size.width) - 24, height: state.notchHeight)
                         .transition(.opacity)
                 }
@@ -50,27 +53,245 @@ struct IslandRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // MARK: - Compact Wings (Closed Notch)
+    // MARK: - Transient Hardware / System Action HUDs
 
-    private var compactWingsView: some View {
-        HStack(spacing: 8) {
-            if state.showingPowerBanner {
-                Image(systemName: state.power.isPluggedIn ? "bolt.fill" : "battery.50")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(state.power.isPluggedIn ? .green : .orange)
+    @ViewBuilder
+    private func transientHUDView(_ hud: TransientHUD, totalWidth: CGFloat) -> some View {
+        switch hud {
+        case .bluetooth(let dev):
+            bluetoothCardView(dev)
+                .frame(width: 294, alignment: .leading)
+                .padding(.top, state.notchHeight - 4)
+                .padding(.bottom, 8)
+
+        case .audioRoute(let name, let category):
+            HStack(spacing: 10) {
+                Image(systemName: category.symbolName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.white.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Audio Output")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.5))
+                    Text(name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .frame(width: 264, alignment: .leading)
+            .padding(.top, state.notchHeight - 6)
+            .padding(.bottom, 8)
+
+        case .drive(let info):
+            HStack(spacing: 10) {
+                Image(systemName: info.mounted ? "externaldrive.fill.badge.checkmark" : "eject.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(info.mounted ? .green : .orange)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.white.opacity(0.12)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(info.mounted ? "Drive Connected" : "Drive Ejected")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.52))
+                    Text(info.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if info.mounted {
+                    Text("Open")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white))
+                }
+            }
+            .frame(width: 290, alignment: .leading)
+            .padding(.top, state.notchHeight - 6)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+            .onTapGesture { state.handleHUDTap() }
+
+        case .download(let info):
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.green)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.green.opacity(0.18)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Download Complete")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.52))
+                    Text(info.fileName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text("Reveal")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white))
+            }
+            .frame(width: 290, alignment: .leading)
+            .padding(.top, state.notchHeight - 6)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+            .onTapGesture { state.handleHUDTap() }
+
+        case .volume(let info):
+            HStack(spacing: 8) {
+                Image(systemName: volumeIcon(level: info.level, muted: info.isMuted))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(info.isMuted ? .red : .white)
+                Spacer(minLength: state.notchWidth - 8)
+                HStack(spacing: 5) {
+                    slimLevelBar(value: info.isMuted ? 0 : info.level, tint: info.isMuted ? .red : .white)
+                    Text(info.isMuted ? "Mute" : "\(Int(round(info.level * 100)))%")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(info.isMuted ? .red : .white.opacity(0.9))
+                        .frame(width: 30, alignment: .trailing)
+                }
+            }
+            .frame(width: totalWidth - 24, height: state.notchHeight)
+
+        case .brightness(let info):
+            HStack(spacing: 8) {
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.yellow)
+                Spacer(minLength: state.notchWidth - 8)
+                HStack(spacing: 5) {
+                    slimLevelBar(value: info.level, tint: .white)
+                    Text("\(Int(round(info.level * 100)))%")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 30, alignment: .trailing)
+                }
+            }
+            .frame(width: totalWidth - 24, height: state.notchHeight)
+
+        case .power(let pluggedIn, let percent):
+            HStack(spacing: 8) {
+                Image(systemName: pluggedIn ? "bolt.fill" : "battery.50")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(pluggedIn ? .green : .orange)
                 Spacer(minLength: state.notchWidth - 10)
-                Text("\(state.power.percent)%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundColor(state.power.isPluggedIn ? .green : .orange)
-            } else if state.showingTimerDone {
-                Image(systemName: "checkmark.circle.fill")
+                Text("\(percent)%")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundColor(pluggedIn ? .green : .orange)
+            }
+            .frame(width: totalWidth - 24, height: state.notchHeight)
+
+        case .capsLock(let enabled):
+            HStack(spacing: 8) {
+                Image(systemName: enabled ? "capslock.fill" : "capslock")
                     .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(enabled ? .white : .white.opacity(0.55))
+                Spacer(minLength: state.notchWidth - 10)
+                Text(enabled ? "CAPS" : "Off")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(enabled ? .white : .white.opacity(0.55))
+            }
+            .frame(width: totalWidth - 24, height: state.notchHeight)
+
+        case .timerDone:
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.green)
                 Spacer(minLength: state.notchWidth - 10)
                 Text("Done")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.green)
-            } else if state.timerRunning {
+            }
+            .frame(width: totalWidth - 24, height: state.notchHeight)
+        }
+    }
+
+    private func bluetoothCardView(_ dev: BluetoothDeviceAlert) -> some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(dev.connected ? Color.green.opacity(0.18) : Color.white.opacity(0.12))
+                    .frame(width: 32, height: 32)
+                Image(systemName: dev.category.symbolName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(dev.connected ? .white : .white.opacity(0.55))
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dev.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(dev.connected ? "Connected" : "Disconnected")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(dev.connected ? .green : .white.opacity(0.5))
+            }
+
+            Spacer()
+
+            // AirPods Left / Right / Case OR Single Battery Ring
+            if dev.connected {
+                if let l = dev.batteryLeft, let r = dev.batteryRight {
+                    HStack(spacing: 6) {
+                        miniBatteryPill(label: "L", pct: l)
+                        miniBatteryPill(label: "R", pct: r)
+                        if let c = dev.batteryCase {
+                            miniBatteryPill(label: "C", pct: c)
+                        }
+                    }
+                } else if let m = dev.batteryMain ?? dev.batteryLeft ?? dev.batteryRight {
+                    miniBatteryPill(label: nil, pct: m)
+                }
+            }
+        }
+    }
+
+    private func miniBatteryPill(label: String?, pct: Int) -> some View {
+        let color: Color = pct <= 20 ? .red : (pct <= 40 ? .orange : .green)
+        return HStack(spacing: 2.5) {
+            if let l = label {
+                Text(l)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+            Text("\(pct)%")
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundColor(color)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(Color.white.opacity(0.10)))
+    }
+
+    private func slimLevelBar(value: Double, tint: Color) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.white.opacity(0.20)).frame(width: 44, height: 4)
+            Capsule().fill(tint).frame(width: max(2, 44 * min(1, max(0, value))), height: 4)
+        }
+    }
+
+    private func volumeIcon(level: Double, muted: Bool) -> String {
+        if muted || level <= 0.01 { return "speaker.slash.fill" }
+        if level < 0.35 { return "speaker.wave.1.fill" }
+        if level < 0.70 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    // MARK: - Compact Idle / Playing / Timer Wings
+
+    private var compactIdleWingsView: some View {
+        HStack(spacing: 8) {
+            if state.timerRunning {
                 Image(systemName: "timer")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.orange)
@@ -115,7 +336,7 @@ struct IslandRootView: View {
         }
     }
 
-    // MARK: - Live Notification Banner
+    // MARK: - Live Universal Notification Banner
 
     private func notificationBannerView(_ banner: NotificationBanner) -> some View {
         HStack(spacing: 10) {
@@ -123,15 +344,15 @@ struct IslandRootView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 30, height: 30)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.14))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 32, height: 32)
                     Image(systemName: "bell.badge.fill")
-                        .font(.system(size: 13))
+                        .font(.system(size: 14))
                         .foregroundColor(.white)
                 }
             }
@@ -144,15 +365,20 @@ struct IslandRootView: View {
                         .lineLimit(1)
                     if !banner.appName.isEmpty && banner.appName != banner.title {
                         Text(banner.appName)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundColor(.white.opacity(0.48))
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.white.opacity(0.45))
                             .lineLimit(1)
+                    }
+                    if banner.isMutedByFocus {
+                        Image(systemName: "moon.fill")
+                            .font(.system(size: 9))
+                            .foregroundColor(.indigo)
                     }
                 }
                 if !banner.body.isEmpty || !banner.subtitle.isEmpty {
                     Text(banner.body.isEmpty ? banner.subtitle : banner.body)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(.white.opacity(0.78))
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.76))
                         .lineLimit(1)
                 }
             }
@@ -170,9 +396,7 @@ struct IslandRootView: View {
             .buttonStyle(.plain)
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            state.openActiveNotification()
-        }
+        .onTapGesture { state.openActiveNotification() }
     }
 
     // MARK: - Expanded Body
@@ -229,7 +453,7 @@ struct IslandRootView: View {
                         .background(Capsule().fill(state.isPinnedOpen ? Color.white : Color.white.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
-                .help(state.isPinnedOpen ? "Unpin Island" : "Pin Open")
+                .help(state.isPinnedOpen ? "Unpin" : "Pin Open")
 
                 Text(state.clockText)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
@@ -250,13 +474,12 @@ struct IslandRootView: View {
         }
     }
 
-    // MARK: - Music + 4-Source Synced Lyrics Tab
+    // MARK: - Music + 4-Source Lyrics Tab
 
     private var musicTabView: some View {
         VStack(spacing: 10) {
             VStack(spacing: 9) {
                 HStack(spacing: 12) {
-                    // Artwork (clean continuous corners, zero neon halo)
                     ZStack {
                         if let art = state.artwork {
                             Image(nsImage: art)
@@ -283,7 +506,7 @@ struct IslandRootView: View {
                         Text(state.track.isAvailable
                              ? (state.track.artist.isEmpty ? state.track.appName : state.track.artist)
                              : "Yandex Music, YouTube, Spotify, Apple Music")
-                            .font(.system(size: 11.5, weight: .regular))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.white.opacity(0.60))
                             .lineLimit(1)
 
@@ -301,7 +524,6 @@ struct IslandRootView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    // Dedicated Lyrics toggle button next to track
                     Button {
                         state.toggleLyricsDrawer()
                     } label: {
@@ -326,21 +548,17 @@ struct IslandRootView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("Show Synced Lyrics (LRCLIB, Musixmatch, NetEase, Kugou)")
+                    .help("Toggle Synced Lyrics (LRCLIB, Musixmatch, NetEase, Kugou)")
                 }
 
-                // Scrubber + elapsed/duration
                 HStack(spacing: 8) {
                     Text(formatDuration(state.liveElapsed))
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .foregroundColor(.white.opacity(0.52))
                         .frame(width: 32, alignment: .leading)
 
-                    TrackScrubber(
-                        elapsed: state.liveElapsed,
-                        duration: state.track.duration
-                    ) { targetSec in
-                        state.seek(to: targetSec)
+                    TrackScrubber(elapsed: state.liveElapsed, duration: state.track.duration) { sec in
+                        state.seek(to: sec)
                     }
 
                     Text(formatDuration(state.track.duration))
@@ -349,22 +567,16 @@ struct IslandRootView: View {
                         .frame(width: 32, alignment: .trailing)
                 }
 
-                // Transport buttons
                 HStack(spacing: 28) {
                     Button { state.prevTrack() } label: {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: 14))
-                            .frame(width: 30, height: 24)
+                        Image(systemName: "backward.fill").font(.system(size: 14)).frame(width: 30, height: 24)
                     }
                     Button { state.playPause() } label: {
                         Image(systemName: state.track.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundColor(.white)
+                            .font(.system(size: 24)).foregroundColor(.white)
                     }
                     Button { state.nextTrack() } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 14))
-                            .frame(width: 30, height: 24)
+                        Image(systemName: "forward.fill").font(.system(size: 14)).frame(width: 30, height: 24)
                     }
                 }
                 .foregroundColor(.white.opacity(state.track.isAvailable ? 0.92 : 0.35))
@@ -385,28 +597,16 @@ struct IslandRootView: View {
                 switch state.lyricsState {
                 case .loaded(let bundle):
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(bundle.isSynced ? Color.green : Color.orange)
-                            .frame(width: 5.5, height: 5.5)
-                        Text(bundle.source.rawValue)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
-                        Text(bundle.isSynced ? "Synced" : "Plain")
-                            .font(.system(size: 9.5, weight: .regular))
-                            .foregroundColor(.white.opacity(0.45))
+                        Circle().fill(bundle.isSynced ? Color.green : Color.orange).frame(width: 5.5, height: 5.5)
+                        Text(bundle.source.rawValue).font(.system(size: 10, weight: .semibold)).foregroundColor(.white.opacity(0.85))
+                        Text(bundle.isSynced ? "Synced" : "Plain").font(.system(size: 9.5)).foregroundColor(.white.opacity(0.45))
                     }
                 case .loading:
-                    Text("Searching 4 lyrics databases...")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.65))
+                    Text("Searching 4 lyrics databases...").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.65))
                 case .notFound:
-                    Text("No lyrics found")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.55))
+                    Text("No lyrics found").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.55))
                 case .idle:
-                    Text("Lyrics")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.5))
+                    Text("Lyrics").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.5))
                 }
 
                 Spacer()
@@ -414,8 +614,7 @@ struct IslandRootView: View {
                 if case .loaded(let bundle) = state.lyricsState, bundle.isSynced {
                     HStack(spacing: 4) {
                         Button { state.adjustLyricsOffset(-1.0) } label: {
-                            Text("-1s")
-                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            Text("-1s").font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Capsule().fill(Color.white.opacity(0.11)))
                         }
@@ -427,8 +626,7 @@ struct IslandRootView: View {
                                 .background(Capsule().fill(Color.white.opacity(0.07)))
                         }
                         Button { state.adjustLyricsOffset(1.0) } label: {
-                            Text("+1s")
-                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            Text("+1s").font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Capsule().fill(Color.white.opacity(0.11)))
                         }
@@ -438,37 +636,29 @@ struct IslandRootView: View {
                     .help("Adjust sync offset for music video intros")
                 }
 
-                Button {
-                    state.fetchLyricsForCurrentTrack()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.6))
-                        .frame(width: 20, height: 18)
+                Button { state.fetchLyricsForCurrentTrack() } label: {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.6)).frame(width: 20, height: 18)
                 }
                 .buttonStyle(.plain)
-                .help("Retry lyrics search")
             }
 
             Group {
                 switch state.lyricsState {
                 case .idle:
                     Text("Play any song to view live synced lyrics.")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.45))
+                        .font(.system(size: 11.5)).foregroundColor(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .loading:
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small).tint(.white)
                         Text("Checking LRCLIB, Musixmatch, NetEase, Kugou...")
-                            .font(.system(size: 11))
-                            .foregroundColor(.white.opacity(0.65))
+                            .font(.system(size: 11)).foregroundColor(.white.opacity(0.65))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .notFound:
                     Text("Lyrics not found across LRCLIB, Musixmatch, NetEase, or Kugou.")
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.5))
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.5))
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .loaded(let bundle):
@@ -480,11 +670,7 @@ struct IslandRootView: View {
                                     let isPast = bundle.isSynced && (line.id < state.activeLyricIndex)
                                     Text(line.text)
                                         .font(.system(size: isActive ? 13.5 : 11.5, weight: isActive ? .semibold : .regular))
-                                        .foregroundColor(
-                                            isActive
-                                                ? .white
-                                                : (isPast ? .white.opacity(0.32) : .white.opacity(0.52))
-                                        )
+                                        .foregroundColor(isActive ? .white : (isPast ? .white.opacity(0.32) : .white.opacity(0.52)))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(.vertical, isActive ? 1.5 : 0)
                                         .id(line.id)
@@ -498,7 +684,6 @@ struct IslandRootView: View {
                             }
                             .padding(.vertical, 16)
                         }
-                        // Apple Music-style soft vertical fade so bottom/top lines never clip harshly
                         .mask(
                             LinearGradient(
                                 stops: [
@@ -545,8 +730,7 @@ struct IslandRootView: View {
                 HStack(spacing: 10) {
                     Button { state.toggleTimer() } label: {
                         Image(systemName: state.timerRunning ? "pause.fill" : "play.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.black)
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(.black)
                             .frame(width: 36, height: 24)
                             .background(Capsule().fill(state.timerTotal > 0 ? Color.orange : Color.white.opacity(0.25)))
                     }
@@ -554,8 +738,7 @@ struct IslandRootView: View {
 
                     Button { state.resetTimer() } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
+                            .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.85))
                             .frame(width: 34, height: 24)
                             .background(Capsule().fill(Color.white.opacity(0.14)))
                     }
@@ -566,14 +749,10 @@ struct IslandRootView: View {
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach([1, 5, 15, 25], id: \.self) { mins in
-                    Button {
-                        state.startTimer(minutes: mins)
-                    } label: {
+                    Button { state.startTimer(minutes: mins) } label: {
                         Text("\(mins) min")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
+                            .font(.system(size: 12, weight: .medium)).foregroundColor(.white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
@@ -585,7 +764,7 @@ struct IslandRootView: View {
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.white.opacity(0.08)))
     }
 
-    // MARK: - System & Recent Alerts Tab
+    // MARK: - System & Alerts Feed Tab
 
     private var systemTabView: some View {
         HStack(spacing: 10) {
@@ -594,17 +773,13 @@ struct IslandRootView: View {
                 statBar(label: "Memory", value: String(format: "%.1f / %.0f GB", state.stats.ramUsedGB, state.stats.ramTotalGB), fraction: state.stats.ramUsedGB / max(1, state.stats.ramTotalGB), color: .white.opacity(0.75))
                 HStack(spacing: 6) {
                     Text(String(format: "%.0f GB free", state.stats.diskFreeGB))
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundColor(.white.opacity(0.72))
+                        .font(.system(size: 10, weight: .medium).monospacedDigit()).foregroundColor(.white.opacity(0.72))
                     Spacer()
                     Text("Up \(state.stats.uptimeText)")
-                        .font(.system(size: 10, weight: .regular).monospacedDigit())
-                        .foregroundColor(.white.opacity(0.5))
+                        .font(.system(size: 10).monospacedDigit()).foregroundColor(.white.opacity(0.5))
                 }
             }
-            .padding(11)
-            .frame(width: 174)
-            .frame(maxHeight: .infinity)
+            .padding(11).frame(width: 174).frame(maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
 
             VStack(alignment: .leading, spacing: 5) {
@@ -612,33 +787,25 @@ struct IslandRootView: View {
                     Image(systemName: "bell.fill").font(.system(size: 9.5)).foregroundColor(.white.opacity(0.7))
                     Text("Recent Alerts").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white.opacity(0.8))
                     Spacer()
+                    Circle().fill(state.notifLogStreamActive ? Color.green : Color.orange).frame(width: 6, height: 6)
                 }
                 if state.notificationHistory.isEmpty {
-                    Text(state.notificationsTrusted ? "No alerts yet" : "Grant Accessibility in Settings")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.white.opacity(0.45))
+                    Text("Waiting for incoming notifications...")
+                        .font(.system(size: 10.5)).foregroundColor(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 4) {
-                            ForEach(state.notificationHistory.prefix(4)) { item in
-                                Button {
-                                    state.openNotification(item)
-                                } label: {
+                            ForEach(state.notificationHistory.prefix(5)) { item in
+                                Button { state.openNotification(item) } label: {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text("\(item.appName) · \(item.title)")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
+                                            .font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                                         if !item.body.isEmpty {
-                                            Text(item.body)
-                                                .font(.system(size: 10))
-                                                .foregroundColor(.white.opacity(0.55))
-                                                .lineLimit(1)
+                                            Text(item.body).font(.system(size: 10)).foregroundColor(.white.opacity(0.55)).lineLimit(1)
                                         }
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 2)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -646,8 +813,7 @@ struct IslandRootView: View {
                     }
                 }
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(11).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
         }
     }
@@ -655,40 +821,25 @@ struct IslandRootView: View {
     // MARK: - Settings Tab
 
     private var settingsTabView: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             HStack {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("App Notifications")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white)
-                    Text(state.notificationsTrusted
-                         ? "Active · Watching NotificationCenter (PID \(state.notificationCenterPid))"
-                         : "Requires Accessibility permission for Telegram, Chrome & all apps")
-                        .font(.system(size: 10))
-                        .foregroundColor(state.notificationsTrusted ? .green : .orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Notifications Engine")
+                        .font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white)
+                    Text(state.notifAXTrusted
+                         ? "Full Mode · App Alerts + Message Preview Active"
+                         : (state.notifLogStreamActive ? "Active · Grant Accessibility for Full Message Text" : "Starting stream..."))
+                        .font(.system(size: 9.5))
+                        .foregroundColor(state.notifLogStreamActive ? .green : .orange)
                         .lineLimit(1)
                 }
                 Spacer()
-                if state.notificationsTrusted {
-                    Button("Real Test") {
-                        state.isPinnedOpen = false
-                        state.setExpanded(false)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            state.triggerRealSystemNotification()
-                        }
-                    }
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(.black)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill(Color.green))
-                    .buttonStyle(.plain)
-                } else {
-                    Button("Enable") {
+                if !state.notifAXTrusted {
+                    Button("Preview Text") {
                         state.requestNotificationPermission()
                     }
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(.black)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .font(.system(size: 10, weight: .semibold)).foregroundColor(.black)
+                    .padding(.horizontal, 8).padding(.vertical, 3.5)
                     .background(Capsule().fill(Color.white))
                     .buttonStyle(.plain)
                 }
@@ -697,54 +848,49 @@ struct IslandRootView: View {
             Divider().background(Color.white.opacity(0.12))
 
             HStack {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Live Lyrics in Compact Notch")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white)
-                    Text("Display current lyric line when collapsed")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.55))
-                }
+                Text("Hardware & Action HUDs (AirPods, Volume, Brightness)")
+                    .font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
                 Spacer()
-                Toggle("", isOn: $state.compactLyricsTicker)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                Toggle("", isOn: $state.enableSystemHUDs).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
 
-            HStack(spacing: 8) {
-                Button("Test Charge") {
-                    state.isPinnedOpen = false
-                    state.setExpanded(false)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        state.triggerPowerFlash()
-                    }
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5.5)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.12)))
-                .buttonStyle(.plain)
+            HStack {
+                Text("Compact Live Lyrics in Closed Notch")
+                    .font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
+                Spacer()
+                Toggle("", isOn: $state.compactLyricsTicker).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
 
-                Button("Preview Alert") {
-                    state.isPinnedOpen = false
-                    state.setExpanded(false)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        state.triggerSimulatedNotification()
-                    }
+            HStack(spacing: 6) {
+                testPill("Real Alert") {
+                    state.isPinnedOpen = false; state.setExpanded(false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerRealSystemNotification() }
                 }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5.5)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.12)))
-                .buttonStyle(.plain)
+                testPill("AirPods") {
+                    state.isPinnedOpen = false; state.setExpanded(false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerAirPodsDemo() }
+                }
+                testPill("Charge") {
+                    state.isPinnedOpen = false; state.setExpanded(false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerPowerDemo() }
+                }
             }
         }
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.white.opacity(0.08)))
+    }
+
+    private func testPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.12)))
+            .buttonStyle(.plain)
     }
 
     private func statBar(label: String, value: String, fraction: Double, color: Color) -> some View {
