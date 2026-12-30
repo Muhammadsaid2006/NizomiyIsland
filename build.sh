@@ -42,7 +42,7 @@ cp "$DIR/Info.plist" "$TMP_APP/Contents/Info.plist"
 chmod +x "$TMP_APP/Contents/MacOS/NizomiyIsland"
 
 echo "[3/4] Ad-hoc signing..."
-codesign --force --deep --sign - "$TMP_APP"
+codesign --force --deep --identifier uz.nizomiy.island --sign - "$TMP_APP"
 
 echo "[4/4] Installing & launching..."
 pkill -x NizomiyIsland 2>/dev/null || true

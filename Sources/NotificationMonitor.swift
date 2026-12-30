@@ -2,8 +2,9 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-// Universal macOS Notification Interceptor via Accessibility (AXObserver on NotificationCenter).
-// Captures real incoming banners from Telegram, AyuGram, WhatsApp, Messages, Chrome, Mail, Slack, and any macOS app.
+// Universal macOS Notification Interceptor (macOS 14 – 27.3+)
+// Observes com.apple.notificationcenterui via AXObserver + lightweight fallback sweep
+// to reliably capture banners/alerts from Telegram, AyuGram, WhatsApp, Chrome, Mail, Messages, Slack, and any app.
 
 @MainActor
 final class NotificationMonitor {
@@ -13,28 +14,27 @@ final class NotificationMonitor {
     private var pollTimer: Timer?
     private var recentHashes: [String: Date] = [:]
     private let onBanner: (NotificationBanner) -> Void
-    private let onTrustChanged: (Bool) -> Void
+    private let onStatusChanged: (Bool, pid_t) -> Void
 
     private(set) var isTrusted: Bool = false
 
     init(
         onBanner: @escaping (NotificationBanner) -> Void,
-        onTrustChanged: @escaping (Bool) -> Void
+        onStatusChanged: @escaping (Bool, pid_t) -> Void
     ) {
         self.onBanner = onBanner
-        self.onTrustChanged = onTrustChanged
+        self.onStatusChanged = onStatusChanged
     }
 
     func start() {
         checkTrustAndAttach()
-        // Re-check trust / NC restarts + lightweight banner sweep every 1.2s when trusted
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self else { return }
                 self.checkTrustAndAttach()
                 if self.isTrusted {
-                    self.scanOpenWindows()
+                    self.scanBannerWindows()
                 }
             }
         }
@@ -55,23 +55,33 @@ final class NotificationMonitor {
         }
     }
 
+    func sendRealSystemTestNotification() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = [
+                "-e",
+                "display notification \"Real macOS notification captured by NizomiyIsland!\" with title \"NizomiyIsland\" subtitle \"Live Verification\""
+            ]
+            try? proc.run()
+        }
+    }
+
     private func checkTrustAndAttach() {
         let trusted = AXIsProcessTrusted()
-        if trusted != isTrusted {
-            isTrusted = trusted
-            onTrustChanged(trusted)
-        }
-        guard trusted else {
-            detach()
-            return
-        }
-
-        guard let ncApp = NSWorkspace.shared.runningApplications.first(where: {
+        let ncApp = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == "com.apple.notificationcenterui"
-        }) else { return }
+        })
+        let currentNcPid = ncApp?.processIdentifier ?? 0
 
-        if ncPid != ncApp.processIdentifier || observer == nil {
-            attach(to: ncApp.processIdentifier)
+        if trusted != isTrusted || currentNcPid != ncPid {
+            isTrusted = trusted
+            if trusted && currentNcPid > 0 {
+                attach(to: currentNcPid)
+            } else {
+                detach()
+            }
+            onStatusChanged(isTrusted, ncPid)
         }
     }
 
@@ -91,7 +101,7 @@ final class NotificationMonitor {
             guard let refcon = refcon else { return }
             let monitor = Unmanaged<NotificationMonitor>.fromOpaque(refcon).takeUnretainedValue()
             Task { @MainActor in
-                monitor.inspectWindow(element)
+                monitor.scheduleInspect(element)
             }
         }
 
@@ -112,54 +122,129 @@ final class NotificationMonitor {
         self.ncPid = pid
     }
 
-    private func scanOpenWindows() {
+    private func scheduleInspect(_ element: AXUIElement) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            Task { @MainActor in
+                self?.inspectRoot(element)
+            }
+        }
+    }
+
+    private func scanBannerWindows() {
         guard isTrusted, let appEl = ncAppElement else { return }
         var winsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef) == .success,
               let windows = winsRef as? [AXUIElement] else { return }
         for win in windows {
-            extractBanners(from: win)
+            inspectRoot(win)
         }
     }
 
-    private func inspectWindow(_ element: AXUIElement) {
-        // Delay briefly so NotificationCenter finishes laying out the banner text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-            Task { @MainActor in
-                self?.extractBanners(from: element)
+    private func inspectRoot(_ root: AXUIElement) {
+        // Ignore the full Notification Center / Widgets sidebar drawer (tall windows near screen height)
+        if let size = copySizeAttr(root), size.height > 460 {
+            // Still check if it explicitly contains an active banner subrole node
+            var bannerNodes: [AXUIElement] = []
+            findBannerContainers(root, depth: 0, maxDepth: 12, results: &bannerNodes)
+            for node in bannerNodes {
+                parseBannerNode(node)
+            }
+            return
+        }
+
+        // Locate discrete banner/alert nodes inside the window so stacked banners parse individually
+        var bannerNodes: [AXUIElement] = []
+        findBannerContainers(root, depth: 0, maxDepth: 12, results: &bannerNodes)
+
+        if !bannerNodes.isEmpty {
+            for node in bannerNodes {
+                parseBannerNode(node)
+            }
+        } else {
+            // Fallback for compact macOS 26/27 SwiftUI banner windows without legacy subroles
+            parseBannerNode(root)
+        }
+    }
+
+    private func findBannerContainers(
+        _ el: AXUIElement,
+        depth: Int,
+        maxDepth: Int,
+        results: inout [AXUIElement]
+    ) {
+        guard depth <= maxDepth else { return }
+        let subrole = copyStringAttr(el, kAXSubroleAttribute as CFString) ?? ""
+        let identifier = copyStringAttr(el, "AXIdentifier" as CFString) ?? ""
+
+        if subrole == "AXNotificationCenterBanner" ||
+           subrole == "AXNotificationCenterAlert" ||
+           identifier.lowercased().contains("notificationbanner") ||
+           identifier.lowercased().contains("notificationalert") {
+            results.append(el)
+            return
+        }
+
+        var childrenRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+           let children = childrenRef as? [AXUIElement] {
+            for child in children {
+                findBannerContainers(child, depth: depth + 1, maxDepth: maxDepth, results: &results)
             }
         }
     }
 
-    private func extractBanners(from root: AXUIElement) {
+    private func parseBannerNode(_ node: AXUIElement) {
         var collectedTexts: [String] = []
         var candidateAppName: String = ""
-        walkAX(root, depth: 0, maxDepth: 9, texts: &collectedTexts, appName: &candidateAppName)
+        var containerDescriptions: [String] = []
 
-        // Filter system chrome / action button labels
+        walkBanner(
+            node,
+            depth: 0,
+            maxDepth: 18,
+            texts: &collectedTexts,
+            appName: &candidateAppName,
+            descriptions: &containerDescriptions
+        )
+
+        // System chrome strings that should never be treated as notification content
         let ignored: Set<String> = [
             "Close", "Options", "Reply", "Clear", "Clear All", "Show Less", "Show More",
-            "Notification Center", "Open", "Snooze", "Mute", "View", "Actions", "Notifications"
+            "Notification Center", "Open", "Snooze", "Mute", "View", "Actions",
+            "Notifications", "Widgets", "Edit Widgets", "Done", "now"
         ]
+
         var cleaned: [String] = []
-        for t in collectedTexts {
-            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        for raw in collectedTexts {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !ignored.contains(trimmed) else { continue }
             if cleaned.last != trimmed {
                 cleaned.append(trimmed)
             }
         }
 
+        // macOS 15-27 SwiftUI banners often pack "AppName, Sender, Body" into AXDescription when static texts are merged
+        if cleaned.isEmpty {
+            for desc in containerDescriptions {
+                let parts = desc
+                    .components(separatedBy: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !ignored.contains($0) }
+                if parts.count >= 2 {
+                    cleaned = parts
+                    break
+                }
+            }
+        }
+
         guard !cleaned.isEmpty else { return }
 
-        // Typical macOS banner AX text order: [AppName (optional or in description), Title, Subtitle (optional), Body]
         var appName = candidateAppName
         var title = ""
         var subtitle = ""
         var body = ""
 
         if appName.isEmpty && cleaned.count >= 2 {
-            // Check if first string matches a known installed/running app
             if resolveApp(named: cleaned[0]) != nil {
                 appName = cleaned.removeFirst()
             }
@@ -180,8 +265,7 @@ final class NotificationMonitor {
             appName = title.isEmpty ? "Notification" : title
         }
 
-        // Skip our own test or empty chrome
-        if title.isEmpty && body.isEmpty { return }
+        guard !title.isEmpty || !body.isEmpty else { return }
 
         let resolved = resolveApp(named: appName)
         let banner = NotificationBanner(
@@ -192,21 +276,22 @@ final class NotificationMonitor {
             body: body
         )
 
-        // Deduplicate within 6 seconds
+        // Deduplicate within 7 seconds
         let now = Date()
-        recentHashes = recentHashes.filter { now.timeIntervalSince($0.value) < 6.0 }
+        recentHashes = recentHashes.filter { now.timeIntervalSince($0.value) < 7.0 }
         guard recentHashes[banner.dedupKey] == nil else { return }
         recentHashes[banner.dedupKey] = now
 
         onBanner(banner)
     }
 
-    private func walkAX(
+    private func walkBanner(
         _ el: AXUIElement,
         depth: Int,
         maxDepth: Int,
         texts: inout [String],
-        appName: inout String
+        appName: inout String,
+        descriptions: inout [String]
     ) {
         guard depth <= maxDepth else { return }
 
@@ -216,19 +301,20 @@ final class NotificationMonitor {
         let title = copyStringAttr(el, kAXTitleAttribute as CFString) ?? ""
         let value = copyStringAttr(el, kAXValueAttribute as CFString) ?? ""
 
-        // Capture app name from banner/alert container description (e.g., "Telegram, ...")
-        if appName.isEmpty && (subrole.contains("NotificationCenterBanner") || subrole.contains("NotificationCenterAlert") || role == "AXGroup") {
-            if !desc.isEmpty && !desc.lowercased().contains("notification center") {
-                let firstPart = desc.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !firstPart.isEmpty && firstPart.count < 42 {
-                    if resolveApp(named: firstPart) != nil {
+        // Capture app name or composite description from banner container
+        if !desc.isEmpty && !desc.lowercased().contains("notification center") {
+            if subrole.contains("NotificationCenter") || role == "AXGroup" || role == "AXWindow" {
+                descriptions.append(desc)
+                if appName.isEmpty {
+                    let firstPart = desc.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !firstPart.isEmpty && firstPart.count < 42, resolveApp(named: firstPart) != nil {
                         appName = firstPart
                     }
                 }
             }
         }
 
-        if role == "AXStaticText" {
+        if role == "AXStaticText" || role == "AXTextField" || role == "AXTextArea" || role == "AXHeading" {
             let text = !value.isEmpty ? value : (!title.isEmpty ? title : desc)
             if !text.isEmpty {
                 texts.append(text)
@@ -239,7 +325,14 @@ final class NotificationMonitor {
         if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
            let children = childrenRef as? [AXUIElement] {
             for child in children {
-                walkAX(child, depth: depth + 1, maxDepth: maxDepth, texts: &texts, appName: &appName)
+                walkBanner(
+                    child,
+                    depth: depth + 1,
+                    maxDepth: maxDepth,
+                    texts: &texts,
+                    appName: &appName,
+                    descriptions: &descriptions
+                )
             }
         }
     }
@@ -250,11 +343,21 @@ final class NotificationMonitor {
         return val as? String
     }
 
+    private func copySizeAttr(_ el: AXUIElement) -> CGSize? {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &val) == .success,
+              let axVal = val else { return nil }
+        var size = CGSize.zero
+        if CFGetTypeID(axVal) == AXValueGetTypeID() && AXValueGetValue(axVal as! AXValue, .cgSize, &size) {
+            return size
+        }
+        return nil
+    }
+
     func resolveApp(named rawName: String) -> (name: String, bundleId: String, icon: NSImage)? {
         let lower = rawName.lowercased()
         guard !lower.isEmpty else { return nil }
 
-        // Check running apps first
         for app in NSWorkspace.shared.runningApplications {
             let name = app.localizedName ?? ""
             let bid = app.bundleIdentifier ?? ""
@@ -262,13 +365,13 @@ final class NotificationMonitor {
                (lower.contains("telegram") && (bid.lowercased().contains("telegram") || bid.lowercased().contains("ayugram"))) ||
                (lower.contains("ayugram") && bid.lowercased().contains("ayugram")) ||
                (lower.contains("whatsapp") && bid.lowercased().contains("whatsapp")) ||
-               (lower.contains("chrome") && bid == "com.google.Chrome") {
+               (lower.contains("chrome") && bid == "com.google.Chrome") ||
+               (lower.contains("script editor") && bid == "com.apple.ScriptEditor2") {
                 let icon = app.icon ?? NSWorkspace.shared.icon(forFile: app.bundleURL?.path ?? "/Applications")
                 return (name.isEmpty ? rawName : name, bid, icon)
             }
         }
 
-        // Check /Applications
         let candidates = [
             "/Applications/\(rawName).app",
             "/System/Applications/\(rawName).app"

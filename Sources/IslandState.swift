@@ -4,6 +4,9 @@ import SwiftUI
 
 @MainActor
 final class IslandState: ObservableObject {
+    // Unified Spring Physics (single source of truth — smooth, critically damped, zero jitter)
+    static let morphSpring = Animation.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.08)
+
     // UI State
     @Published var isExpanded: Bool = false
     @Published var isPinnedOpen: Bool = false
@@ -13,22 +16,21 @@ final class IslandState: ObservableObject {
         didSet { UserDefaults.standard.set(compactLyricsTicker, forKey: "compactLyricsTicker") }
     }
 
-    // Geometry (exact MacBook Air M4 / multi-display adaptive)
+    // Geometry (exact MacBook Air / Pro notch dimensions)
     @Published var notchWidth: CGFloat = 156
     @Published var notchHeight: CGFloat = 28
 
     // Universal Now Playing
     @Published var track: TrackInfo = TrackInfo()
     @Published var artwork: NSImage? = nil
-    @Published var accentColor: Color = Color(red: 0.25, green: 0.85, blue: 0.55)
+    @Published var accentColor: Color = Color.white
     @Published var liveElapsed: Double = 0
 
     // 4-Source Lyrics
     @Published var lyricsState: LyricsLoadState = .idle
     @Published var activeLyricIndex: Int = -1
-    @Published var lyricsOffsetSeconds: Double = 0 // manual sync adjustment for YouTube MV intros!
+    @Published var lyricsOffsetSeconds: Double = 0
     private var trackOffsets: [String: Double] = [:]
-    private var lastFetchedTrackKey: String = ""
     private var lyricsTask: Task<Void, Never>?
 
     // Universal Notifications
@@ -36,6 +38,7 @@ final class IslandState: ObservableObject {
     @Published var activeNotificationIcon: NSImage? = nil
     @Published var notificationHistory: [NotificationBanner] = []
     @Published var notificationsTrusted: Bool = AXIsProcessTrusted()
+    @Published var notificationCenterPid: pid_t = 0
 
     // Power / Charging
     @Published var power: PowerInfo = PowerInfo()
@@ -69,33 +72,36 @@ final class IslandState: ObservableObject {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
     }()
     private let dateFormatter: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "EEE, d MMM"; return f
+        let f = DateFormatter(); f.dateFormat = "EEE, MMM d"; return f
     }()
 
-    // MARK: - Dynamic Sizing
+    // MARK: - Dynamic Island Sizing
+
+    static let expandedWidth: CGFloat = 432
 
     var currentSize: CGSize {
         if isExpanded {
-            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 316 : 186
-            return CGSize(width: 448, height: h)
+            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 344 : 186
+            return CGSize(width: Self.expandedWidth, height: h)
         }
         if activeNotification != nil {
-            return CGSize(width: 356, height: 64)
+            return CGSize(width: 356, height: 66)
         }
         if showingPowerBanner || showingTimerDone {
-            return CGSize(width: notchWidth + 138, height: notchHeight)
+            return CGSize(width: notchWidth + 134, height: notchHeight)
         }
         if timerRunning {
-            return CGSize(width: notchWidth + 120, height: notchHeight)
+            return CGSize(width: notchWidth + 116, height: notchHeight)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
-                return CGSize(width: min(440, max(notchWidth + 180, CGFloat(line.count) * 6.8 + notchWidth + 80)), height: notchHeight)
+                let targetW = min(432, max(notchWidth + 180, CGFloat(line.count) * 6.5 + notchWidth + 76))
+                return CGSize(width: targetW, height: notchHeight)
             }
-            return CGSize(width: notchWidth + 92, height: notchHeight)
+            return CGSize(width: notchWidth + 88, height: notchHeight)
         }
         if power.percent <= 20 && !power.isPluggedIn {
-            return CGSize(width: notchWidth + 92, height: notchHeight)
+            return CGSize(width: notchWidth + 88, height: notchHeight)
         }
         return CGSize(width: notchWidth, height: notchHeight)
     }
@@ -111,7 +117,6 @@ final class IslandState: ObservableObject {
     func start() {
         updateClock()
 
-        // 1. Hardware 0ms Power Monitor
         powerMonitor = PowerMonitor { [weak self] info, pluggedChanged in
             guard let self = self else { return }
             self.power = info
@@ -120,7 +125,6 @@ final class IslandState: ObservableObject {
             }
         }
 
-        // 2. Universal MediaRemote Bridge (Yandex Music, Chrome/YouTube, Spotify, Apple Music, Safari, etc.)
         mediaClient = MediaRemoteClient { [weak self] info, newArt, cleared in
             Task { @MainActor in
                 self?.handleMediaUpdate(info, newArtwork: newArt, artworkCleared: cleared)
@@ -128,25 +132,23 @@ final class IslandState: ObservableObject {
         }
         mediaClient?.start()
 
-        // 3. Universal Notification Monitor (Telegram, AyuGram, WhatsApp, Chrome, Mail, etc.)
         notificationMonitor = NotificationMonitor(
             onBanner: { [weak self] banner in
                 self?.presentNotification(banner)
             },
-            onTrustChanged: { [weak self] trusted in
+            onStatusChanged: { [weak self] trusted, pid in
                 self?.notificationsTrusted = trusted
+                self?.notificationCenterPid = pid
             }
         )
         notificationMonitor?.start()
 
-        // 4. Slow 1Hz loop (clock, timer countdown, on-demand system stats)
         slowTickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.handleSlowTick()
             }
         }
 
-        // 5. Fast 5Hz playback progress + synced lyrics highlighter (ONLY active when playing & visible!)
         fastTickTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.handleFastTick()
@@ -162,11 +164,19 @@ final class IslandState: ObservableObject {
         lyricsTask?.cancel()
     }
 
-    // MARK: - Media & 4-Source Lyrics Handling
+    // MARK: - Media & 4-Source Lyrics
 
     private func handleMediaUpdate(_ info: TrackInfo, newArtwork: NSImage?, artworkCleared: Bool) {
         let prevKey = track.trackKey
-        track = info
+        let prevPlaying = track.isPlaying
+
+        if prevPlaying != info.isPlaying && !isExpanded {
+            withAnimation(Self.morphSpring) {
+                track = info
+            }
+        } else {
+            track = info
+        }
         liveElapsed = info.interpolatedElapsed()
 
         if let art = newArtwork {
@@ -174,16 +184,14 @@ final class IslandState: ObservableObject {
             accentColor = extractAccentColor(from: art)
         } else if artworkCleared || !info.isAvailable {
             artwork = nil
-            accentColor = Color(red: 0.25, green: 0.85, blue: 0.55)
+            accentColor = Color.white
         }
 
         if info.isAvailable && info.trackKey != prevKey {
-            lastFetchedTrackKey = info.trackKey
             lyricsOffsetSeconds = trackOffsets[info.trackKey] ?? 0
             activeLyricIndex = -1
             fetchLyricsForCurrentTrack()
         } else if !info.isAvailable {
-            lastFetchedTrackKey = ""
             lyricsState = .idle
             activeLyricIndex = -1
         } else {
@@ -191,7 +199,7 @@ final class IslandState: ObservableObject {
         }
     }
 
-    func fetchLyricsForCurrentTrack(force: Bool = false) {
+    func fetchLyricsForCurrentTrack() {
         let current = track
         guard current.isAvailable else {
             lyricsState = .idle
@@ -238,7 +246,6 @@ final class IslandState: ObservableObject {
             if activeLyricIndex != -1 { activeLyricIndex = -1 }
             return
         }
-        // Positive offset delays lyrics (useful when YouTube music video has an intro!)
         let adjusted = liveElapsed - lyricsOffsetSeconds + 0.25
         var idx = -1
         for i in 0..<bundle.lines.count {
@@ -249,13 +256,10 @@ final class IslandState: ObservableObject {
             }
         }
         if idx != activeLyricIndex {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                activeLyricIndex = idx
-            }
+            activeLyricIndex = idx
         }
     }
 
-    // Transport Controls
     func playPause() { mediaClient?.sendCommand("playpause") }
     func nextTrack() { mediaClient?.sendCommand("next") }
     func prevTrack() { mediaClient?.sendCommand("prev") }
@@ -265,8 +269,14 @@ final class IslandState: ObservableObject {
         updateActiveLyricIndex()
     }
 
+    func selectTab(_ tab: IslandTab) {
+        withAnimation(Self.morphSpring) {
+            selectedTab = tab
+        }
+    }
+
     func toggleLyricsDrawer() {
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+        withAnimation(Self.morphSpring) {
             showLyricsDrawer.toggle()
         }
         if showLyricsDrawer && track.isAvailable {
@@ -285,13 +295,13 @@ final class IslandState: ObservableObject {
             notificationHistory.removeLast()
         }
         activeNotificationIcon = notificationMonitor?.iconForBanner(banner)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
+        withAnimation(Self.morphSpring) {
             activeNotification = banner
         }
 
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                withAnimation(Self.morphSpring) {
                     self?.activeNotification = nil
                 }
             }
@@ -302,7 +312,7 @@ final class IslandState: ObservableObject {
 
     func dismissNotification() {
         bannerDismissItem?.cancel()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+        withAnimation(Self.morphSpring) {
             activeNotification = nil
         }
     }
@@ -313,19 +323,27 @@ final class IslandState: ObservableObject {
         dismissNotification()
     }
 
+    func openNotification(_ banner: NotificationBanner) {
+        notificationMonitor?.activateApp(for: banner)
+    }
+
     func requestNotificationPermission() {
         notificationMonitor?.requestAccessibilityPrompt()
     }
 
-    func triggerTestNotification() {
+    func triggerSimulatedNotification() {
         let sample = NotificationBanner(
             appName: "Telegram",
             bundleId: "ru.keepcoder.Telegram",
-            title: "NizomiyIsland",
+            title: "Telegram",
             subtitle: "",
-            body: "Telegram va barcha ilova xabarlari shu yerda silliq chiqadi!"
+            body: "Incoming app alerts appear seamlessly in your Dynamic Island."
         )
         presentNotification(sample)
+    }
+
+    func triggerRealSystemNotification() {
+        notificationMonitor?.sendRealSystemTestNotification()
     }
 
     // MARK: - Expand / Collapse / Power / Timer
@@ -338,19 +356,19 @@ final class IslandState: ObservableObject {
             liveElapsed = track.interpolatedElapsed()
             updateActiveLyricIndex()
         }
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+        withAnimation(Self.morphSpring) {
             isExpanded = value
         }
     }
 
     func triggerPowerFlash() {
         powerDismissItem?.cancel()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
+        withAnimation(Self.morphSpring) {
             showingPowerBanner = true
         }
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                withAnimation(Self.morphSpring) {
                     self?.showingPowerBanner = false
                 }
             }
@@ -364,19 +382,25 @@ final class IslandState: ObservableObject {
         showingTimerDone = false
         timerTotal = minutes * 60
         timerRemaining = timerTotal
-        timerRunning = true
+        withAnimation(Self.morphSpring) {
+            timerRunning = true
+        }
     }
 
     func toggleTimer() {
         guard timerTotal > 0 else { return }
-        timerRunning.toggle()
+        withAnimation(Self.morphSpring) {
+            timerRunning.toggle()
+        }
     }
 
     func resetTimer() {
-        timerRunning = false
-        timerTotal = 0
-        timerRemaining = 0
-        showingTimerDone = false
+        withAnimation(Self.morphSpring) {
+            timerRunning = false
+            timerTotal = 0
+            timerRemaining = 0
+            showingTimerDone = false
+        }
     }
 
     func timerFormatted() -> String {
@@ -406,16 +430,16 @@ final class IslandState: ObservableObject {
             if timerRemaining > 0 {
                 timerRemaining -= 1
             } else {
-                timerRunning = false
-                timerTotal = 0
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.75)) {
+                withAnimation(Self.morphSpring) {
+                    timerRunning = false
+                    timerTotal = 0
                     showingTimerDone = true
                 }
                 NSSound(named: "Glass")?.play()
                 timerDoneDismissItem?.cancel()
                 let item = DispatchWorkItem { [weak self] in
                     Task { @MainActor in
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                        withAnimation(Self.morphSpring) {
                             self?.showingTimerDone = false
                         }
                     }

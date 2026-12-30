@@ -28,21 +28,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let state = IslandState()
     private var panel: IslandPanel?
     private var statusItem: NSStatusItem?
+
     private var mouseGlobalMonitor: Any?
     private var mouseLocalMonitor: Any?
-    private var clickOutsideMonitor: Any?
-    private var collapseWorkItem: DispatchWorkItem?
-    private var expandWorkItem: DispatchWorkItem?
+    private var clickGlobalMonitor: Any?
 
+    private var expandWorkItem: DispatchWorkItem?
+    private var collapseWorkItem: DispatchWorkItem?
+    private var lastEvalTime: CFAbsoluteTime = 0
+
+    // Panel larger than max expanded island + shadow so shadows never clip
     private let panelWidth: CGFloat = 520
-    private let panelHeight: CGFloat = 350
+    private let panelHeight: CGFloat = 400
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupPanel()
         setupStatusBar()
         state.start()
-        setupMouseTracking()
+        setupPointerEngine()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -102,9 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Open / Close Island", action: #selector(toggleIsland), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Toggle Lyrics Panel", action: #selector(toggleLyrics), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Toggle Synced Lyrics", action: #selector(toggleLyrics), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Test Notification Banner", action: #selector(testNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Send Real macOS Notification Test", action: #selector(sendRealNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Preview Notification Pill", action: #selector(testNotif), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Test Charging Flash", action: #selector(testCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem(_:)), keyEquivalent: "")
@@ -116,85 +121,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = item
     }
 
-    private func setupMouseTracking() {
-        let movedHandler: () -> Void = { [weak self] in
-            Task { @MainActor in self?.evaluatePointer() }
+    // MARK: - Smooth, Flicker-Free Hover & Click Engine
+
+    private func setupPointerEngine() {
+        let throttledCheck: () -> Void = { [weak self] in
+            let now = CFAbsoluteTimeGetCurrent()
+            guard let self = self, (now - self.lastEvalTime) >= 0.024 else { return }
+            self.lastEvalTime = now
+            Task { @MainActor in self.evaluatePointer() }
         }
+
         mouseGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { _ in
-            movedHandler()
+            throttledCheck()
         }
         mouseLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
-            movedHandler()
+            throttledCheck()
             return event
         }
-        // Close if user clicks outside while unpinned
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        clickGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
-                guard let self = self, self.state.isExpanded, !self.state.isPinnedOpen else { return }
-                if !self.isPointerInsideActiveHitbox(padding: 8) {
+                guard let self = self else { return }
+                if self.state.isExpanded && !self.state.isPinnedOpen && !self.pointerInIsland(paddingX: 10, paddingBottom: 10) {
+                    self.collapseWorkItem?.cancel()
+                    self.collapseWorkItem = nil
                     self.state.setExpanded(false)
+                } else if !self.state.isExpanded && self.state.activeNotification == nil && self.pointerInNotchTrigger() {
+                    // Instant click-to-open on the notch
+                    self.expandWorkItem?.cancel()
+                    self.expandWorkItem = nil
+                    self.state.setExpanded(true)
                 }
             }
         }
     }
 
-    private func isPointerInsideActiveHitbox(padding: CGFloat) -> Bool {
+    private func pointerInIsland(paddingX: CGFloat, paddingBottom: CGFloat) -> Bool {
         guard let screen = targetScreen() else { return false }
         let loc = NSEvent.mouseLocation
         let sf = screen.frame
         let size = state.currentSize
-        let hitW = max(size.width, state.notchWidth) + padding * 2
-        let hitH = size.height + padding
-        let rect = NSRect(x: sf.midX - hitW / 2, y: sf.maxY - hitH, width: hitW, height: hitH)
+        let w = max(size.width, state.notchWidth) + paddingX * 2
+        let h = size.height + paddingBottom
+        let rect = NSRect(x: sf.midX - w / 2, y: sf.maxY - h, width: w, height: h)
+        return rect.contains(loc)
+    }
+
+    private func pointerInNotchTrigger() -> Bool {
+        guard let screen = targetScreen() else { return false }
+        let loc = NSEvent.mouseLocation
+        let sf = screen.frame
+        let size = state.currentSize
+        let w = max(size.width, state.notchWidth) + 8
+        let h = max(size.height, state.notchHeight) + 2
+        let rect = NSRect(x: sf.midX - w / 2, y: sf.maxY - h, width: w, height: h)
         return rect.contains(loc)
     }
 
     private func evaluatePointer() {
-        guard let screen = targetScreen() else { return }
-        let loc = NSEvent.mouseLocation
-        let sf = screen.frame
-        let size = state.currentSize
+        let overExactSurface = pointerInIsland(paddingX: 4, paddingBottom: 4)
+        if panel?.ignoresMouseEvents == overExactSurface {
+            panel?.ignoresMouseEvents = !overExactSurface
+        }
 
-        // Exact interactive surface for click-through control
-        let interactRect = NSRect(
-            x: sf.midX - size.width / 2 - 4,
-            y: sf.maxY - size.height - 4,
-            width: size.width + 8,
-            height: size.height + 6
-        )
-        let overSurface = interactRect.contains(loc)
-        panel?.ignoresMouseEvents = !overSurface
-
-        // Hover-to-open trigger zone (notch area when collapsed, generous box when expanded)
         if !state.isExpanded {
-            let triggerW = max(size.width, state.notchWidth) + 16
-            let triggerH = max(size.height, state.notchHeight) + 4
-            let triggerRect = NSRect(x: sf.midX - triggerW / 2, y: sf.maxY - triggerH, width: triggerW, height: triggerH)
-            if triggerRect.contains(loc) {
-                // Only auto-expand on hover if no click-to-open notification is currently showing (let user click banner!)
-                guard state.activeNotification == nil else { return }
+            collapseWorkItem?.cancel()
+            collapseWorkItem = nil
+
+            if state.activeNotification == nil && pointerInNotchTrigger() {
                 if expandWorkItem == nil {
                     let item = DispatchWorkItem { [weak self] in
                         Task { @MainActor in
                             guard let self = self else { return }
                             self.expandWorkItem = nil
-                            if self.isPointerInsideActiveHitbox(padding: 12) && self.state.activeNotification == nil {
+                            if !self.state.isExpanded && self.state.activeNotification == nil && self.pointerInNotchTrigger() {
                                 self.state.setExpanded(true)
                             }
                         }
                     }
                     expandWorkItem = item
-                    // Tiny 90ms intentional dwell prevents accidental flicker when scrubbing top menu bar!
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: item)
+                    // 120ms intentional hover dwell avoids accidental opens while sweeping across menu bar
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
                 }
             } else {
                 expandWorkItem?.cancel()
                 expandWorkItem = nil
             }
         } else {
-            // While expanded: generous exit hysteresis + respect Pin
-            let stayInside = isPointerInsideActiveHitbox(padding: 20)
-            if stayInside || state.isPinnedOpen {
+            expandWorkItem?.cancel()
+            expandWorkItem = nil
+
+            // Generous exit hysteresis so hovering tabs/scrubber/lyrics never flickers closed
+            let keepOpen = state.isPinnedOpen || pointerInIsland(paddingX: 24, paddingBottom: 24)
+            if keepOpen {
                 collapseWorkItem?.cancel()
                 collapseWorkItem = nil
             } else if collapseWorkItem == nil {
@@ -202,13 +220,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Task { @MainActor in
                         guard let self = self else { return }
                         self.collapseWorkItem = nil
-                        if !self.state.isPinnedOpen && !self.isPointerInsideActiveHitbox(padding: 18) {
+                        if !self.state.isPinnedOpen && !self.pointerInIsland(paddingX: 20, paddingBottom: 20) {
                             self.state.setExpanded(false)
                         }
                     }
                 }
                 collapseWorkItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: item)
             }
         }
     }
@@ -220,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleLyrics() {
-        state.selectedTab = .music
+        state.selectTab(.music)
         if !state.isExpanded {
             state.isPinnedOpen = true
             state.setExpanded(true)
@@ -232,11 +250,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func sendRealNotif() {
+        state.isPinnedOpen = false
+        state.setExpanded(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            self.state.triggerRealSystemNotification()
+        }
+    }
+
     @objc private func testNotif() {
         state.isPinnedOpen = false
         state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            self.state.triggerTestNotification()
+            self.state.triggerSimulatedNotification()
         }
     }
 
