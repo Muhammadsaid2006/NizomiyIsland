@@ -195,12 +195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Zone 2: Visible Island Body strictly BELOW the menu bar (y <= sf.maxY - notchHeight)
     private func pointerInBody(paddingX: CGFloat, paddingBottom: CGFloat) -> Bool {
-        let body = state.bodySize
-        guard body.height > 0.5, let screen = targetScreen() else { return false }
+        let size = state.currentSize
+        let bodyH = max(0, size.height - state.notchHeight)
+        guard bodyH > 0.5, let screen = targetScreen() else { return false }
         let loc = NSEvent.mouseLocation
         let sf = screen.frame
-        let w = body.width + paddingX * 2
-        let h = body.height + paddingBottom
+        let w = size.width + paddingX * 2
+        let h = bodyH + paddingBottom
         let rect = NSRect(
             x: sf.midX - w / 2,
             y: sf.maxY - state.notchHeight - h,

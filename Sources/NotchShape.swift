@@ -1,105 +1,79 @@
 import SwiftUI
 
-// Under-Notch Apple OLED Dynamic Island Shape:
-// Keeps the top menu-bar strip (y = 0 .. neckHeight) STRICTLY inside the physical MacBook
-// hardware notch (neckWidth), so the macOS 27.3 Live Activities chevron (^) and menu bar icons
-// to the left and right of the notch are NEVER covered or blocked!
-// Below neckHeight, a smooth matte OLED capsule flows down seamlessly from the hardware notch.
-struct UnderNotchIslandShape: Shape {
-    var neckWidth: CGFloat
-    var neckHeight: CGFloat
-    var bodyWidth: CGFloat
-    var bodyHeight: CGFloat
-    var cornerRadius: CGFloat
+// Seamless Apple MacBook bezel-connected Dynamic Island shape (y = 0 flush against top bezel).
+// - When topRadius == 0 (exact hardware notch width, e.g. 156pt): straight continuous vertical walls
+//   flowing seamlessly down from the physical MacBook notch with zero sideways overhang over ^ Live Activities.
+// - When topRadius > 0 (expanded / cards / HUDs): smooth concave cubic-Bezier top ears merging
+//   organically into the top MacBook screen bezel.
+struct DynamicIslandShape: Shape {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
-        get {
-            AnimatablePair(AnimatablePair(bodyWidth, bodyHeight), cornerRadius)
-        }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
         set {
-            bodyWidth = newValue.first.first
-            bodyHeight = newValue.first.second
-            cornerRadius = newValue.second
+            topRadius = newValue.first
+            bottomRadius = newValue.second
         }
     }
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let cx = rect.midX
-        let nHalf = max(20, neckWidth * 0.5)
-        let bHeight = max(0, bodyHeight)
-        let bWidth = max(neckWidth, bodyWidth)
-        let bHalf = bWidth * 0.5
+        let safeW = max(2, rect.width)
+        let safeH = max(2, rect.height)
+        let tr = max(0, min(topRadius, safeW * 0.14, safeH * 0.40))
+        let br = max(0, min(bottomRadius, max(0, safeW - tr * 2) * 0.5, max(0, safeH - tr)))
 
-        // Idle: blend invisibly inside the physical MacBook hardware notch
-        if bHeight <= 0.5 {
-            let notchRect = CGRect(x: cx - nHalf, y: 0, width: nHalf * 2, height: neckHeight)
-            path.addRoundedRect(in: notchRect, cornerSize: CGSize(width: 8, height: 8))
-            return path
+        let minX = rect.minX
+        let maxX = rect.minX + safeW
+        let minY = rect.minY
+        let maxY = rect.minY + safeH
+
+        // Flush top-left against screen bezel
+        path.move(to: CGPoint(x: minX, y: minY))
+
+        if tr > 0.25 {
+            // Smooth concave left ear flowing seamlessly from the MacBook lid bezel
+            path.addCurve(
+                to: CGPoint(x: minX + tr, y: minY + tr),
+                control1: CGPoint(x: minX + tr * 0.62, y: minY),
+                control2: CGPoint(x: minX + tr, y: minY + tr * 0.38)
+            )
         }
 
-        // Case A: Narrow chin (same width as hardware notch) — seamless vertical extension
-        if bHalf <= nHalf + 2 {
-            let r = max(4, min(cornerRadius, nHalf * 0.85, bHeight))
-            let totalH = neckHeight + bHeight
-            path.move(to: CGPoint(x: cx - nHalf, y: 0))
-            path.addLine(to: CGPoint(x: cx - nHalf, y: totalH - r))
+        // Left vertical edge
+        path.addLine(to: CGPoint(x: minX + tr, y: maxY - br))
+
+        // Smooth bottom-left continuous corner
+        path.addCurve(
+            to: CGPoint(x: minX + tr + br, y: maxY),
+            control1: CGPoint(x: minX + tr, y: maxY - br * 0.42),
+            control2: CGPoint(x: minX + tr + br * 0.42, y: maxY)
+        )
+
+        // Bottom horizontal edge
+        path.addLine(to: CGPoint(x: maxX - tr - br, y: maxY))
+
+        // Smooth bottom-right continuous corner
+        path.addCurve(
+            to: CGPoint(x: maxX - tr, y: maxY - br),
+            control1: CGPoint(x: maxX - tr - br * 0.42, y: maxY),
+            control2: CGPoint(x: maxX - tr, y: maxY - br * 0.42)
+        )
+
+        // Right vertical edge
+        path.addLine(to: CGPoint(x: maxX - tr, y: minY + tr))
+
+        if tr > 0.25 {
+            // Smooth concave right ear
             path.addCurve(
-                to: CGPoint(x: cx - nHalf + r, y: totalH),
-                control1: CGPoint(x: cx - nHalf, y: totalH - r * 0.42),
-                control2: CGPoint(x: cx - nHalf + r * 0.42, y: totalH)
+                to: CGPoint(x: maxX, y: minY),
+                control1: CGPoint(x: maxX - tr, y: minY + tr * 0.38),
+                control2: CGPoint(x: maxX - tr * 0.62, y: minY)
             )
-            path.addLine(to: CGPoint(x: cx + nHalf - r, y: totalH))
-            path.addCurve(
-                to: CGPoint(x: cx + nHalf, y: totalH - r),
-                control1: CGPoint(x: cx + nHalf - r * 0.42, y: totalH),
-                control2: CGPoint(x: cx + nHalf, y: totalH - r * 0.42)
-            )
-            path.addLine(to: CGPoint(x: cx + nHalf, y: 0))
-            path.closeSubpath()
-            return path
         }
 
-        // Case B: Wider Dynamic Island capsule strictly BELOW the menu bar (y >= neckHeight)
-        // Top bridge sits strictly inside [cx - nHalf, cx + nHalf] so ZERO pixels cover the menu bar or ^ chevron!
-        let yTop = neckHeight
-        let yBot = neckHeight + bHeight
-        let rBot = max(6, min(cornerRadius, bHeight * 0.5, bHalf * 0.8))
-        let rTop = max(6, min(cornerRadius * 0.78, bHeight * 0.48, (bHalf - nHalf)))
-
-        // Seamless bridge tucked directly inside the physical black camera bezel
-        let bridgeOverlap = min(bHeight * 0.45, 10)
-        path.addRect(CGRect(x: cx - nHalf, y: 0, width: nHalf * 2, height: yTop + bridgeOverlap))
-
-        // Main OLED pill directly below y = neckHeight
-        var pill = Path()
-        pill.move(to: CGPoint(x: cx - bHalf + rTop, y: yTop))
-        pill.addLine(to: CGPoint(x: cx + bHalf - rTop, y: yTop))
-        pill.addCurve(
-            to: CGPoint(x: cx + bHalf, y: yTop + rTop),
-            control1: CGPoint(x: cx + bHalf - rTop * 0.42, y: yTop),
-            control2: CGPoint(x: cx + bHalf, y: yTop + rTop * 0.42)
-        )
-        pill.addLine(to: CGPoint(x: cx + bHalf, y: yBot - rBot))
-        pill.addCurve(
-            to: CGPoint(x: cx + bHalf - rBot, y: yBot),
-            control1: CGPoint(x: cx + bHalf, y: yBot - rBot * 0.42),
-            control2: CGPoint(x: cx + bHalf - rBot * 0.42, y: yBot)
-        )
-        pill.addLine(to: CGPoint(x: cx - bHalf + rBot, y: yBot))
-        pill.addCurve(
-            to: CGPoint(x: cx - bHalf, y: yBot - rBot),
-            control1: CGPoint(x: cx - bHalf + rBot * 0.42, y: yBot),
-            control2: CGPoint(x: cx - bHalf, y: yBot - rBot * 0.42)
-        )
-        pill.addLine(to: CGPoint(x: cx - bHalf, y: yTop + rTop))
-        pill.addCurve(
-            to: CGPoint(x: cx - bHalf + rTop, y: yTop),
-            control1: CGPoint(x: cx - bHalf, y: yTop + rTop * 0.42),
-            control2: CGPoint(x: cx - bHalf + rTop * 0.42, y: yTop)
-        )
-        pill.closeSubpath()
-        path.addPath(pill)
+        path.closeSubpath()
         return path
     }
 }
@@ -137,7 +111,7 @@ extension AnyTransition {
     static var liquidPill: AnyTransition {
         .asymmetric(
             insertion: .modifier(
-                active: LiquidContentModifier(scale: 0.90, blurRadius: 3.0, opacity: 0.0, offsetY: -4),
+                active: LiquidContentModifier(scale: 0.92, blurRadius: 3.0, opacity: 0.0, offsetY: -3),
                 identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
             ),
             removal: .modifier(

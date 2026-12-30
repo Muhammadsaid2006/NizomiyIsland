@@ -125,65 +125,75 @@ final class IslandState: ObservableObject {
         track.isPlaying && compactLyricsTicker && (currentLyricText?.isEmpty == false)
     }
 
-    // Exact width & height of the OLED capsule BELOW the hardware notch (y >= notchHeight).
-    // When idle, bodyHeight == 0 so ZERO pixels protrude into the menu bar or screen.
-    var bodySize: CGSize {
+    // Seamless bezel-connected size (y = 0 flush with MacBook lid).
+    // All resting/compact states keep width == notchWidth (156pt) so the notch extends cleanly downward
+    // with ZERO sideways overhang over macOS 27.3's Live Activities chevron (^), while wider transient/expanded
+    // states bloom smoothly from the top bezel with concave Apple ears!
+    var currentSize: CGSize {
         if isExpanded {
             let h: CGFloat
             switch selectedTab {
             case .music:
                 let multiExtra: CGFloat = players.count > 1 ? 30 : 0
-                h = (showLyricsDrawer ? 344 : 186) + multiExtra
+                h = (showLyricsDrawer ? 366 : 208) + multiExtra
             case .settings:
-                h = 278
+                h = 296
             case .timer, .system:
-                h = 182
+                h = 204
             }
             return CGSize(width: Self.expandedWidth, height: h)
         }
         if activeNotification != nil {
-            return CGSize(width: 360, height: 62)
+            return CGSize(width: 360, height: notchHeight + 60)
         }
         if let hud = activeHUD {
             switch hud {
             case .trackChanged:
-                return CGSize(width: 356, height: 58)
+                return CGSize(width: 356, height: notchHeight + 56)
             case .bluetooth:
-                return CGSize(width: 336, height: 58)
+                return CGSize(width: 336, height: notchHeight + 56)
             case .drive, .download:
-                return CGSize(width: 330, height: 54)
+                return CGSize(width: 330, height: notchHeight + 52)
             case .audioRoute:
-                return CGSize(width: 306, height: 52)
+                return CGSize(width: 306, height: notchHeight + 50)
             case .volume, .brightness:
-                return CGSize(width: 242, height: 32)
+                return CGSize(width: 244, height: notchHeight + 32)
             case .power:
-                return CGSize(width: 204, height: 30)
+                return CGSize(width: notchWidth, height: notchHeight + 28)
             case .timerDone, .capsLock:
-                return CGSize(width: 170, height: 28)
+                return CGSize(width: notchWidth, height: notchHeight + 26)
             }
         }
         if timerRunning {
-            return CGSize(width: notchWidth, height: 28)
+            return CGSize(width: notchWidth, height: notchHeight + 26)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
-                let desiredW = min(408, max(288, CGFloat(line.count) * 6.8 + 86))
-                return CGSize(width: desiredW, height: 32)
+                let desiredW = min(404, max(284, CGFloat(line.count) * 6.8 + 86))
+                return CGSize(width: desiredW, height: notchHeight + 32)
             }
-            let w: CGFloat = activePlayingCount > 1 ? 216 : 196
-            return CGSize(width: w, height: 28)
+            // Exact physical notch width (156pt): seamless vertical extension, 0px over Live Activities ^ chevron!
+            return CGSize(width: notchWidth, height: notchHeight + 26)
         }
         if power.percent <= 20 && !power.isPluggedIn {
-            return CGSize(width: notchWidth, height: 28)
+            return CGSize(width: notchWidth, height: notchHeight + 26)
         }
-        return CGSize(width: notchWidth, height: 0)
+        return CGSize(width: notchWidth, height: notchHeight)
     }
 
-    var bodyCornerRadius: CGFloat {
+    var shapeTopRadius: CGFloat {
+        let w = currentSize.width
+        if w <= notchWidth + 2 { return 0 } // Exact flush continuation of physical hardware notch
+        if isExpanded { return 13 }
+        if isShowingTallCard { return 11 }
+        return 9
+    }
+
+    var shapeBottomRadius: CGFloat {
         if isExpanded { return 26 }
         if isShowingTallCard { return 21 }
-        if bodySize.height >= 30 { return 16 }
-        return 14
+        if currentSize.height > notchHeight + 1 { return 15 }
+        return 10
     }
 
     var isShowingTallCard: Bool {
@@ -202,7 +212,7 @@ final class IslandState: ObservableObject {
         if isExpanded || isShowingTallCard || isShowingCompactLyricsStrip {
             return Self.liquidExpandSpring
         }
-        if bodySize.height > 0 {
+        if currentSize.height > notchHeight + 1 {
             return Self.liquidMorphSpring
         }
         return Self.liquidCollapseSpring

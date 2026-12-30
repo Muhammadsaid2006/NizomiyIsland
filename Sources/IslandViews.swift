@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 
 private struct IslandMorphKey: Equatable {
-    let bodyWidth: CGFloat
-    let bodyHeight: CGFloat
-    let cornerRadius: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let topRadius: CGFloat
+    let bottomRadius: CGFloat
     let isExpanded: Bool
     let isTallCard: Bool
     let isLyricsStrip: Bool
@@ -14,23 +15,18 @@ struct IslandRootView: View {
     @ObservedObject var state: IslandState
 
     var body: some View {
-        let bodySize = state.bodySize
-        let totalW = max(state.notchWidth, bodySize.width)
-        let totalH = state.notchHeight + bodySize.height
+        let size = state.currentSize
+        let contentH = max(0, size.height - state.notchHeight)
         let tallCard = state.isShowingTallCard
         let lyricsStrip = state.isShowingCompactLyricsStrip
-        let cornerR = state.bodyCornerRadius
-        let shape = UnderNotchIslandShape(
-            neckWidth: state.notchWidth,
-            neckHeight: state.notchHeight,
-            bodyWidth: bodySize.width,
-            bodyHeight: bodySize.height,
-            cornerRadius: cornerR
-        )
+        let topR = state.shapeTopRadius
+        let botR = state.shapeBottomRadius
+        let shape = DynamicIslandShape(topRadius: topR, bottomRadius: botR)
         let morphKey = IslandMorphKey(
-            bodyWidth: bodySize.width,
-            bodyHeight: bodySize.height,
-            cornerRadius: cornerR,
+            width: size.width,
+            height: size.height,
+            topRadius: topR,
+            bottomRadius: botR,
             isExpanded: state.isExpanded,
             isTallCard: tallCard,
             isLyricsStrip: lyricsStrip
@@ -38,54 +34,54 @@ struct IslandRootView: View {
         let anim = state.activeMorphAnimation
 
         ZStack(alignment: .top) {
-            // Pure Apple OLED matte black shell — strictly clears the menu bar & Live Activities chevron (^)
+            // Pure Apple OLED matte black shell connected seamlessly to top MacBook bezel (y = 0)
             shape
                 .fill(Color.black)
                 .shadow(
-                    color: Color.black.opacity(state.isExpanded ? 0.48 : (bodySize.height > 0 ? 0.34 : 0.0)),
-                    radius: state.isExpanded ? 22 : (tallCard ? 12 : 8),
+                    color: Color.black.opacity(state.isExpanded ? 0.48 : (contentH > 0 ? 0.30 : 0.0)),
+                    radius: state.isExpanded ? 22 : (tallCard ? 12 : 7),
                     x: 0,
-                    y: state.isExpanded ? 11 : 5
+                    y: state.isExpanded ? 11 : 4
                 )
 
-            // ALL visible content lives strictly BELOW state.notchHeight (0px behind camera, 0px over ^ chevron!)
-            if bodySize.height > 0.5 {
+            // ALL visible content sits cleanly below state.notchHeight (0px behind camera!)
+            if contentH > 0.5 {
                 ZStack(alignment: .top) {
                     if state.isExpanded {
                         expandedBody
-                            .frame(width: IslandState.expandedWidth - 36, alignment: .top)
-                            .padding(.top, 10)
+                            .frame(width: IslandState.expandedWidth - 44, alignment: .top)
+                            .padding(.top, 4)
                             .padding(.bottom, 18)
                             .transition(.liquidReveal)
                     } else if let banner = state.activeNotification {
                         notificationBannerView(banner)
-                            .frame(width: 332, alignment: .leading)
-                            .padding(.top, 10)
+                            .frame(width: 326, alignment: .leading)
+                            .padding(.top, 6)
                             .padding(.bottom, 12)
                             .transition(.liquidReveal)
                     } else if let hud = state.activeHUD {
-                        transientHUDView(hud)
+                        transientHUDView(hud, innerWidth: max(120, size.width - topR * 2))
                             .transition(tallCard ? .liquidReveal : .liquidPill)
                     } else {
-                        compactUnderNotchView(bodyWidth: bodySize.width)
+                        compactUnderNotchView(innerWidth: max(120, size.width - topR * 2))
                             .transition(lyricsStrip ? .liquidReveal : .liquidPill)
                     }
                 }
-                .frame(width: bodySize.width, height: bodySize.height, alignment: .center)
+                .frame(width: max(120, size.width - topR * 2), height: contentH, alignment: .center)
                 .padding(.top, state.notchHeight)
-                .frame(width: totalW, height: totalH, alignment: .top)
+                .frame(width: size.width, height: size.height, alignment: .top)
                 .clipShape(shape)
             }
         }
-        .frame(width: totalW, height: totalH, alignment: .top)
+        .frame(width: size.width, height: size.height, alignment: .top)
         .animation(anim, value: morphKey)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // MARK: - Transient Hardware / System Action HUDs (100% Below Camera & Clear of Live Activities ^)
+    // MARK: - Transient Hardware / System Action HUDs
 
     @ViewBuilder
-    private func transientHUDView(_ hud: TransientHUD) -> some View {
+    private func transientHUDView(_ hud: TransientHUD, innerWidth: CGFloat) -> some View {
         switch hud {
         case .trackChanged(let peek):
             trackSneakPeekView(peek)
@@ -179,75 +175,76 @@ struct IslandRootView: View {
             .onTapGesture { state.handleHUDTap() }
 
         case .volume(let info):
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Image(systemName: volumeIcon(level: info.level, muted: info.isMuted))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(info.isMuted ? .red : .white)
-                    .frame(width: 16, alignment: .center)
-                slimLevelBar(value: info.isMuted ? 0 : info.level, tint: info.isMuted ? .red : .white, width: 132)
+                    .frame(width: 15, alignment: .center)
+                slimLevelBar(value: info.isMuted ? 0 : info.level, tint: info.isMuted ? .red : .white, width: max(84, innerWidth - 96))
                 Text(info.isMuted ? state.tr(.muteLabel) : "\(Int(round(info.level * 100)))%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(info.isMuted ? .red : .white.opacity(0.92))
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 34, alignment: .trailing)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 3)
 
         case .brightness(let info):
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Image(systemName: "sun.max.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.yellow)
-                    .frame(width: 16, alignment: .center)
-                slimLevelBar(value: info.level, tint: .white, width: 132)
+                    .frame(width: 15, alignment: .center)
+                slimLevelBar(value: info.level, tint: .white, width: max(84, innerWidth - 96))
                 Text("\(Int(round(info.level * 100)))%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white.opacity(0.92))
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 34, alignment: .trailing)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 3)
 
         case .power(let pluggedIn, let percent):
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: pluggedIn ? "bolt.fill" : "battery.50")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(pluggedIn ? .green : .orange)
-                Text(pluggedIn ? state.tr(.chargingLabel) : state.tr(.batteryLabel))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
-                    .lineLimit(1)
                 Spacer()
                 Text("\(percent)%")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(pluggedIn ? .green : .orange)
             }
             .padding(.horizontal, 14)
+            .padding(.bottom, 3)
 
         case .capsLock(let enabled):
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: enabled ? "capslock.fill" : "capslock")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
                 Spacer()
                 Text(enabled ? state.tr(.capsOn) : state.tr(.capsOff))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
             }
             .padding(.horizontal, 14)
+            .padding(.bottom, 3)
 
         case .timerDone:
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.green)
                 Spacer()
                 Text(state.tr(.timerDone))
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.green)
                     .lineLimit(1)
             }
             .padding(.horizontal, 14)
+            .padding(.bottom, 3)
         }
     }
 
@@ -377,21 +374,22 @@ struct IslandRootView: View {
     // MARK: - Compact Under-Notch Pill (Playing / Smooth Animated Lyrics / Timer)
 
     @ViewBuilder
-    private func compactUnderNotchView(bodyWidth: CGFloat) -> some View {
+    private func compactUnderNotchView(innerWidth: CGFloat) -> some View {
         if state.timerRunning {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "timer")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.orange)
                 Spacer()
                 Text(state.timerFormatted())
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.orange)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 3)
         } else if state.track.isPlaying {
             if state.compactLyricsTicker, let line = state.currentLyricText, !line.isEmpty {
-                // Silky Apple Music–style smooth vertical gliding lyrics directly under the notch!
+                // Silky Apple Music–style smooth vertical gliding lyrics seamlessly attached to notch!
                 HStack(spacing: 8) {
                     compactArtworkTile
                     ZStack {
@@ -412,34 +410,38 @@ struct IslandRootView: View {
                         AudioWaveView(active: true, tint: state.accentColor)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
+                .padding(.bottom, 3)
             } else {
-                HStack(spacing: 8) {
+                // Exact 156pt physical notch width — seamless straight continuation, 0px over Live Activities ^ chevron!
+                HStack(spacing: 6) {
                     compactArtworkTile
                     Text(state.track.title)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3.5) {
                         if state.activePlayingCount > 1 { multiCountBadge }
                         AudioWaveView(active: true, tint: state.accentColor)
                     }
                 }
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 3)
             }
         } else if state.power.percent <= 20 && !state.power.isPluggedIn {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "battery.25")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.red)
                 Spacer()
                 Text("\(state.power.percent)%")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.red)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 3)
         }
     }
 
