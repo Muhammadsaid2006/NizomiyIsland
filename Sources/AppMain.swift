@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ServiceManagement
 import SwiftUI
 
@@ -38,12 +39,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastEvalTime: CFAbsoluteTime = 0
 
     private let panelWidth: CGFloat = 560
-    private let panelHeight: CGFloat = 490
+    private let panelHeight: CGFloat = 510
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupPanel()
         setupStatusBar()
+        state.onLanguageChanged = { [weak self] _ in
+            self?.rebuildStatusMenu()
+        }
         state.start()
         setupPointerEngine()
 
@@ -103,22 +107,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "NizomiyIsland")
             button.image?.isTemplate = true
         }
+        self.statusItem = item
+        rebuildStatusMenu()
+    }
+
+    private func rebuildStatusMenu() {
+        guard let item = statusItem else { return }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Open / Close Island", action: #selector(toggleIsland), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Toggle Synced Lyrics", action: #selector(toggleLyrics), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuOpenClose), action: #selector(toggleIsland), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuToggleLyrics), action: #selector(toggleLyrics), keyEquivalent: ""))
+
+        // Language Submenu (O'zbek / Русский / English)
+        let langParent = NSMenuItem(title: state.tr(.menuLanguage), action: nil, keyEquivalent: "")
+        let langSub = NSMenu()
+        for lang in AppLanguage.allCases {
+            let li = NSMenuItem(title: lang.nativeName, action: #selector(selectLanguageMenuItem(_:)), keyEquivalent: "")
+            li.representedObject = lang.rawValue
+            li.state = (state.language == lang) ? .on : .off
+            langSub.addItem(li)
+        }
+        langParent.submenu = langSub
+        menu.addItem(langParent)
+
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Send Real macOS Notification", action: #selector(sendRealNotif), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Preview Song Change Toast", action: #selector(testSongToast), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Preview AirPods Connect", action: #selector(testAirPods), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Test Charging Flash", action: #selector(testCharging), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuSendRealNotif), action: #selector(sendRealNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuPreviewSong), action: #selector(testSongToast), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuPreviewAirPods), action: #selector(testAirPods), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: state.tr(.menuTestCharge), action: #selector(testCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem(_:)), keyEquivalent: "")
+        let loginItem = NSMenuItem(title: state.tr(.menuLaunchAtLogin), action: #selector(toggleLoginItem(_:)), keyEquivalent: "")
         loginItem.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         menu.addItem(loginItem)
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Quit NizomiyIsland", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: state.tr(.menuQuit), action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
-        self.statusItem = item
     }
 
     // MARK: - Smooth Hover & Click State Machine
@@ -186,7 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             collapseWorkItem?.cancel()
             collapseWorkItem = nil
 
-            // Don't auto-expand over an interactive notification or AirPods/Drive/Download card so user can tap it
             if !state.isShowingTallCard && pointerInNotchTrigger() {
                 if expandWorkItem == nil {
                     let item = DispatchWorkItem { [weak self] in
@@ -226,6 +247,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 collapseWorkItem = item
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: item)
             }
+        }
+    }
+
+    @objc private func selectLanguageMenuItem(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let lang = AppLanguage(rawValue: raw) {
+            state.setLanguage(lang)
         }
     }
 
@@ -289,6 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 struct NizomiyIslandLauncher {
     static func main() {
+        // Never terminate if a child helper pipe closes unexpectedly
+        signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

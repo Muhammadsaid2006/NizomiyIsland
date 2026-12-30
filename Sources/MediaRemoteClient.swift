@@ -41,7 +41,9 @@ final class MediaRemoteClient: @unchecked Sendable {
 
     func sendCommand(_ command: String, targetBundleId: String? = nil) {
         queue.async { [weak self] in
-            guard let fh = self?.stdinPipe?.fileHandleForWriting else { return }
+            guard let self = self,
+                  let proc = self.process, proc.isRunning,
+                  let fh = self.stdinPipe?.fileHandleForWriting else { return }
             let wire: String
             if let bid = targetBundleId, !bid.isEmpty {
                 wire = "target:\(bid):\(command)\n"

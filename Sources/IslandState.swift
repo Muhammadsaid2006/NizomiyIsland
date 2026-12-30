@@ -13,6 +13,14 @@ final class IslandState: ObservableObject {
     static let expandedWidth: CGFloat = 436
 
     // UI State
+    @Published var language: AppLanguage = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "appLanguage") ?? "uz") ?? .uz {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
+            onLanguageChanged?(language)
+        }
+    }
+    var onLanguageChanged: ((AppLanguage) -> Void)?
+
     @Published var isExpanded: Bool = false
     @Published var isPinnedOpen: Bool = false
     @Published var selectedTab: IslandTab = .music
@@ -105,6 +113,17 @@ final class IslandState: ObservableObject {
         players.filter { $0.isPlaying }.count
     }
 
+    var notchDeadZone: CGFloat { notchWidth + 16 }
+
+    func symmetricPillWidth(wingWidth: CGFloat) -> CGFloat {
+        notchDeadZone + wingWidth * 2 + 24
+    }
+
+    var isShowingCompactLyricsStrip: Bool {
+        !isExpanded && activeNotification == nil && activeHUD == nil && !timerRunning &&
+        track.isPlaying && compactLyricsTicker && (currentLyricText?.isEmpty == false)
+    }
+
     var currentSize: CGSize {
         if isExpanded {
             let h: CGFloat
@@ -113,7 +132,7 @@ final class IslandState: ObservableObject {
                 let multiExtra: CGFloat = players.count > 1 ? 30 : 0
                 h = (showLyricsDrawer ? 362 : 204) + multiExtra
             case .settings:
-                h = 236
+                h = 266
             case .timer, .system:
                 h = 200
             }
@@ -133,26 +152,29 @@ final class IslandState: ObservableObject {
             case .audioRoute:
                 return CGSize(width: 300, height: 68)
             case .volume, .brightness:
-                return CGSize(width: notchWidth + 168, height: notchHeight)
-            case .power, .timerDone:
-                return CGSize(width: notchWidth + 136, height: notchHeight)
+                return CGSize(width: symmetricPillWidth(wingWidth: 76), height: notchHeight)
+            case .power:
+                return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
+            case .timerDone:
+                return CGSize(width: symmetricPillWidth(wingWidth: 60), height: notchHeight)
             case .capsLock:
-                return CGSize(width: notchWidth + 114, height: notchHeight)
+                return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
             }
         }
         if timerRunning {
-            return CGSize(width: notchWidth + 116, height: notchHeight)
+            return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
-                let targetW = min(Self.expandedWidth, max(notchWidth + 180, CGFloat(line.count) * 6.5 + notchWidth + 76))
-                return CGSize(width: targetW, height: notchHeight)
+                // Dedicated strip strictly BELOW the physical camera notch so zero characters hide behind the camera!
+                let desiredW = min(416, max(324, CGFloat(line.count) * 6.8 + 56))
+                return CGSize(width: desiredW, height: notchHeight + 26)
             }
-            let multiPad: CGFloat = activePlayingCount > 1 ? 18 : 0
-            return CGSize(width: notchWidth + 88 + multiPad, height: notchHeight)
+            let wingW: CGFloat = activePlayingCount > 1 ? 58 : 48
+            return CGSize(width: symmetricPillWidth(wingWidth: wingW), height: notchHeight)
         }
         if power.percent <= 20 && !power.isPluggedIn {
-            return CGSize(width: notchWidth + 88, height: notchHeight)
+            return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
         }
         return CGSize(width: notchWidth, height: notchHeight)
     }
@@ -170,13 +192,23 @@ final class IslandState: ObservableObject {
     }
 
     var activeMorphAnimation: Animation {
-        if isExpanded || isShowingTallCard {
+        if isExpanded || isShowingTallCard || isShowingCompactLyricsStrip {
             return Self.liquidExpandSpring
         }
         if activeHUD != nil || track.isPlaying || timerRunning {
             return Self.liquidMorphSpring
         }
         return Self.liquidCollapseSpring
+    }
+
+    func tr(_ key: LKey) -> String {
+        language.s(key)
+    }
+
+    func setLanguage(_ lang: AppLanguage) {
+        withAnimation(Self.liquidMorphSpring) {
+            language = lang
+        }
     }
 
     var currentLyricText: String? {
@@ -553,6 +585,15 @@ final class IslandState: ObservableObject {
         withAnimation(Self.liquidMorphSpring) { selectedTab = tab }
     }
 
+    func tabTitle(_ tab: IslandTab) -> String {
+        switch tab {
+        case .music: return tr(.tabMusic)
+        case .timer: return tr(.tabTimer)
+        case .system: return tr(.tabSystem)
+        case .settings: return tr(.tabSettings)
+        }
+    }
+
     func toggleLyricsDrawer() {
         withAnimation(Self.liquidMorphSpring) { showLyricsDrawer.toggle() }
         if showLyricsDrawer && track.isAvailable {
@@ -561,6 +602,12 @@ final class IslandState: ObservableObject {
     }
 
     // MARK: - Dual-Engine Notifications
+
+    func displayNotificationBody(_ banner: NotificationBanner) -> String {
+        if banner.body == "New message" { return tr(.newMessage) }
+        if banner.body == "New notification" { return tr(.newNotification) }
+        return banner.body.isEmpty ? banner.subtitle : banner.body
+    }
 
     func presentNotification(_ banner: NotificationBanner) {
         if let existing = activeNotification,

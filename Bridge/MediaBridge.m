@@ -21,7 +21,7 @@ typedef id   (*MRQueueGetItemFn)(id, int);
 typedef NSDictionary *(*MRItemCopyInfoFn)(id);
 typedef void (*MRGetStateForPlayerFn)(id, dispatch_queue_t, void (^)(uint32_t));
 typedef Boolean (*MRSendCommandFn)(uint32_t, CFDictionaryRef);
-typedef Boolean (*MRSendCommandToPlayerFn)(uint32_t, CFDictionaryRef, id, uint32_t);
+typedef void (*MRSendCommandToPlayer6Fn)(uint32_t, CFDictionaryRef, id, uint32_t, dispatch_queue_t, void (^)(uint32_t, CFArrayRef));
 typedef void (*MRSetElapsedFn)(double);
 
 static void *gHandle = NULL;
@@ -43,7 +43,7 @@ static MRQueueGetItemFn fnQueueGetItem = NULL;
 static MRItemCopyInfoFn fnItemCopyInfo = NULL;
 static MRGetStateForPlayerFn fnGetStateForPlayer = NULL;
 static MRSendCommandFn fnSendCommand = NULL;
-static MRSendCommandToPlayerFn fnSendCommandToPlayer = NULL;
+static MRSendCommandToPlayer6Fn fnSendCommandToPlayer = NULL;
 static MRSetElapsedFn fnSetElapsed = NULL;
 
 static dispatch_queue_t gWorkQueue = NULL;
@@ -260,6 +260,27 @@ static uint32_t commandCodeForName(NSString *name) {
     return 999;
 }
 
+static void dispatchTargetCommand(uint32_t code, NSDictionary *options, id path) {
+    if (path && fnSendCommandToPlayer) {
+        CFDictionaryRef optsRef = options ? (__bridge CFDictionaryRef)options : NULL;
+        fnSendCommandToPlayer(code, optsRef, path, 0, gWorkQueue, ^(uint32_t sendErr, CFArrayRef statuses) {
+            if (sendErr != 0 && fnSendCommand) {
+                CFDictionaryRef retryOpts = options ? (__bridge CFDictionaryRef)options : NULL;
+                fnSendCommand(code, retryOpts);
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), gWorkQueue, ^{
+                emitAllPlayers();
+            });
+        });
+    } else if (fnSendCommand) {
+        CFDictionaryRef optsRef = options ? (__bridge CFDictionaryRef)options : NULL;
+        fnSendCommand(code, optsRef);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), gWorkQueue, ^{
+            emitAllPlayers();
+        });
+    }
+}
+
 static void handleCommandLine(NSString *line) {
     NSString *cmd = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (cmd.length == 0) return;
@@ -285,22 +306,21 @@ static void handleCommandLine(NSString *line) {
                         if (path && fnSendCommandToPlayer) {
                             CFStringRef *posKeyPtr = (CFStringRef *)dlsym(gHandle, "kMRMediaRemoteOptionPlaybackPosition");
                             NSString *posKey = (posKeyPtr && *posKeyPtr) ? (__bridge NSString *)(*posKeyPtr) : @"kMRMediaRemoteOptionPlaybackPosition";
-                            NSDictionary *opts = @{ posKey: @(secs) };
-                            Boolean ok = fnSendCommandToPlayer(24, (__bridge CFDictionaryRef)opts, path, 0);
-                            if (!ok && fnSetElapsed) fnSetElapsed(secs);
+                            dispatchTargetCommand(24, @{ posKey: @(secs) }, path);
                         } else if (fnSetElapsed) {
                             fnSetElapsed(secs);
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), gWorkQueue, ^{
+                                emitAllPlayers();
+                            });
                         }
                     }
+                    return;
                 } else {
                     uint32_t code = commandCodeForName(action);
                     if (code != 999) {
-                        if (path && fnSendCommandToPlayer) {
-                            fnSendCommandToPlayer(code, NULL, path, 0);
-                        } else if (fnSendCommand) {
-                            fnSendCommand(code, NULL);
-                        }
+                        dispatchTargetCommand(code, nil, path);
                     }
+                    return;
                 }
             }
         } else if ([cmd hasPrefix:@"seek:"] && fnSetElapsed) {
@@ -346,7 +366,7 @@ void nizomiy_media_bridge_run(void) {
         fnItemCopyInfo        = (MRItemCopyInfoFn)dlsym(gHandle, "MRContentItemCopyNowPlayingInfo");
         fnGetStateForPlayer   = (MRGetStateForPlayerFn)dlsym(gHandle, "MRMediaRemoteGetPlaybackStateForPlayer");
         fnSendCommand         = (MRSendCommandFn)dlsym(gHandle, "MRMediaRemoteSendCommand");
-        fnSendCommandToPlayer = (MRSendCommandToPlayerFn)dlsym(gHandle, "MRMediaRemoteSendCommandToPlayer");
+        fnSendCommandToPlayer = (MRSendCommandToPlayer6Fn)dlsym(gHandle, "MRMediaRemoteSendCommandToPlayer");
         fnSetElapsed          = (MRSetElapsedFn)dlsym(gHandle, "MRMediaRemoteSetElapsedTime");
 
         gWorkQueue = dispatch_queue_create("uz.nizomiy.mediabridge.work", DISPATCH_QUEUE_SERIAL);
