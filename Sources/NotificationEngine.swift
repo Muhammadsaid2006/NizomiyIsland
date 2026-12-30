@@ -245,7 +245,8 @@ final class NotificationEngine {
                         title: appName,
                         subtitle: "",
                         body: fallbackBody,
-                        isMutedByFocus: isMuted
+                        isMutedByFocus: isMuted,
+                        isGenericFallback: true
                     )
                     self.onNewBanner(banner)
                 }
@@ -328,6 +329,8 @@ final class NotificationEngine {
         AXObserverAddNotification(createdObs, appEl, kAXWindowCreatedNotification as CFString, refcon)
         AXObserverAddNotification(createdObs, appEl, kAXCreatedNotification as CFString, refcon)
         AXObserverAddNotification(createdObs, appEl, kAXLayoutChangedNotification as CFString, refcon)
+        AXObserverAddNotification(createdObs, appEl, kAXValueChangedNotification as CFString, refcon)
+        AXObserverAddNotification(createdObs, appEl, kAXFocusedUIElementChangedNotification as CFString, refcon)
 
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(createdObs), .defaultMode)
         self.observer = createdObs
@@ -355,7 +358,7 @@ final class NotificationEngine {
 
     private func inspectAXRoot(_ root: AXUIElement) {
         var bannerNodes: [AXUIElement] = []
-        findBannerContainers(root, depth: 0, maxDepth: 12, results: &bannerNodes)
+        findBannerContainers(root, depth: 0, maxDepth: 16, results: &bannerNodes)
 
         if !bannerNodes.isEmpty {
             for node in bannerNodes {
@@ -364,8 +367,8 @@ final class NotificationEngine {
             return
         }
 
-        // Ignore full Notification Center sidebar drawer
-        if let size = copySizeAttr(root), size.height > 440 {
+        // Ignore full Notification Center sidebar drawer (only if not a full-screen transparent banner overlay)
+        if let size = copySizeAttr(root), size.height > 440, size.width < 520 {
             return
         }
         parseAXBanner(root)
@@ -373,15 +376,40 @@ final class NotificationEngine {
 
     private func findBannerContainers(_ el: AXUIElement, depth: Int, maxDepth: Int, results: inout [AXUIElement]) {
         guard depth <= maxDepth else { return }
+        let role = copyStringAttr(el, kAXRoleAttribute as CFString) ?? ""
         let subrole = copyStringAttr(el, kAXSubroleAttribute as CFString) ?? ""
         let identifier = copyStringAttr(el, "AXIdentifier" as CFString) ?? ""
+        let lowerId = identifier.lowercased()
+        let lowerSub = subrole.lowercased()
+
         if subrole == "AXNotificationCenterBanner" ||
            subrole == "AXNotificationCenterAlert" ||
-           identifier.lowercased().contains("notificationbanner") ||
-           identifier.lowercased().contains("notificationalert") {
+           lowerSub.contains("notificationcenterbanner") ||
+           lowerSub.contains("notificationcenteralert") ||
+           lowerId.contains("notificationbanner") ||
+           lowerId.contains("notificationalert") ||
+           lowerId.contains("bannerview") ||
+           lowerId.contains("ncnotification") {
             results.append(el)
             return
         }
+
+        // macOS 15-27.3 fallback: detect compact top-right floating banner groups inside full-screen NotificationCenter host window
+        if depth >= 1 && (role == "AXGroup" || role == "AXButton" || role == "AXCell") {
+            if let sz = copySizeAttr(el), let pos = copyPositionAttr(el),
+               sz.width >= 240 && sz.width <= 460 && sz.height >= 40 && sz.height <= 220 {
+                let screenW = NSScreen.main?.frame.width ?? 1280
+                if pos.x >= screenW * 0.45 && pos.y <= 340 {
+                    // Check if it carries real text/description (avoid empty layout containers)
+                    let desc = copyStringAttr(el, kAXDescriptionAttribute as CFString) ?? ""
+                    if !desc.isEmpty && !desc.lowercased().contains("notification center") {
+                        results.append(el)
+                        return
+                    }
+                }
+            }
+        }
+
         var chRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
            let children = chRef as? [AXUIElement] {
@@ -389,6 +417,17 @@ final class NotificationEngine {
                 findBannerContainers(c, depth: depth + 1, maxDepth: maxDepth, results: &results)
             }
         }
+    }
+
+    private func copyPositionAttr(_ el: AXUIElement) -> CGPoint? {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &val) == .success,
+              let axVal = val else { return nil }
+        var pt = CGPoint.zero
+        if CFGetTypeID(axVal) == AXValueGetTypeID() && AXValueGetValue(axVal as! AXValue, .cgPoint, &pt) {
+            return pt
+        }
+        return nil
     }
 
     private func parseAXBanner(_ node: AXUIElement) {

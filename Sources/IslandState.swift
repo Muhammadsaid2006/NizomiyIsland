@@ -12,7 +12,7 @@ final class IslandState: ObservableObject {
     static let liquidMorphSpring = Animation.interpolatingSpring(mass: 1.35, stiffness: 165, damping: 17.5, initialVelocity: 0)
     static let expandedWidth: CGFloat = 436
 
-    // UI State
+    // Language & User Preferences
     @Published var language: AppLanguage = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "appLanguage") ?? "uz") ?? .uz {
         didSet {
             UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
@@ -21,8 +21,14 @@ final class IslandState: ObservableObject {
     }
     var onLanguageChanged: ((AppLanguage) -> Void)?
 
+    @Published var notificationMode: NotificationPreviewMode = NotificationPreviewMode(
+        rawValue: UserDefaults.standard.string(forKey: "notificationMode") ?? NotificationPreviewMode.fullOnly.rawValue
+    ) ?? .fullOnly {
+        didSet { UserDefaults.standard.set(notificationMode.rawValue, forKey: "notificationMode") }
+    }
+
     @Published var isExpanded: Bool = false
-    @Published var isPinnedOpen: Bool = false
+    @Published var isMenuOpenHold: Bool = false
     @Published var selectedTab: IslandTab = .music
     @Published var showLyricsDrawer: Bool = false
     @Published var compactLyricsTicker: Bool = UserDefaults.standard.bool(forKey: "compactLyricsTicker") {
@@ -77,6 +83,7 @@ final class IslandState: ObservableObject {
     @Published var notificationHistory: [NotificationBanner] = []
     @Published var notifLogStreamActive: Bool = false
     @Published var notifAXTrusted: Bool = AXIsProcessTrusted()
+    @Published var lastNotificationWasFocusMuted: Bool = false
 
     // Unified Transient Hardware / Action HUD
     @Published var activeHUD: TransientHUD? = nil
@@ -107,16 +114,10 @@ final class IslandState: ObservableObject {
         let f = DateFormatter(); f.dateFormat = "EEE, MMM d"; return f
     }()
 
-    // MARK: - Priority Size & Spring Calculation
+    // MARK: - Under-Notch Body Geometry (100% Clear of Camera & macOS 27.3 Live Activities Chevron ^)
 
     var activePlayingCount: Int {
         players.filter { $0.isPlaying }.count
-    }
-
-    var notchDeadZone: CGFloat { notchWidth + 16 }
-
-    func symmetricPillWidth(wingWidth: CGFloat) -> CGFloat {
-        notchDeadZone + wingWidth * 2 + 24
     }
 
     var isShowingCompactLyricsStrip: Bool {
@@ -124,59 +125,65 @@ final class IslandState: ObservableObject {
         track.isPlaying && compactLyricsTicker && (currentLyricText?.isEmpty == false)
     }
 
-    var currentSize: CGSize {
+    // Exact width & height of the OLED capsule BELOW the hardware notch (y >= notchHeight).
+    // When idle, bodyHeight == 0 so ZERO pixels protrude into the menu bar or screen.
+    var bodySize: CGSize {
         if isExpanded {
             let h: CGFloat
             switch selectedTab {
             case .music:
                 let multiExtra: CGFloat = players.count > 1 ? 30 : 0
-                h = (showLyricsDrawer ? 362 : 204) + multiExtra
+                h = (showLyricsDrawer ? 344 : 186) + multiExtra
             case .settings:
-                h = 266
+                h = 278
             case .timer, .system:
-                h = 200
+                h = 182
             }
             return CGSize(width: Self.expandedWidth, height: h)
         }
         if activeNotification != nil {
-            return CGSize(width: 360, height: 78)
+            return CGSize(width: 360, height: 62)
         }
         if let hud = activeHUD {
             switch hud {
             case .trackChanged:
-                return CGSize(width: 356, height: 78)
+                return CGSize(width: 356, height: 58)
             case .bluetooth:
-                return CGSize(width: 332, height: 76)
+                return CGSize(width: 336, height: 58)
             case .drive, .download:
-                return CGSize(width: 328, height: 72)
+                return CGSize(width: 330, height: 54)
             case .audioRoute:
-                return CGSize(width: 300, height: 68)
+                return CGSize(width: 306, height: 52)
             case .volume, .brightness:
-                return CGSize(width: symmetricPillWidth(wingWidth: 76), height: notchHeight)
+                return CGSize(width: 242, height: 32)
             case .power:
-                return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
-            case .timerDone:
-                return CGSize(width: symmetricPillWidth(wingWidth: 60), height: notchHeight)
-            case .capsLock:
-                return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
+                return CGSize(width: 204, height: 30)
+            case .timerDone, .capsLock:
+                return CGSize(width: 170, height: 28)
             }
         }
         if timerRunning {
-            return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
+            return CGSize(width: notchWidth, height: 28)
         }
         if track.isPlaying {
             if compactLyricsTicker, let line = currentLyricText, !line.isEmpty {
-                // Dedicated strip strictly BELOW the physical camera notch so zero characters hide behind the camera!
-                let desiredW = min(416, max(324, CGFloat(line.count) * 6.8 + 56))
-                return CGSize(width: desiredW, height: notchHeight + 26)
+                let desiredW = min(408, max(288, CGFloat(line.count) * 6.8 + 86))
+                return CGSize(width: desiredW, height: 32)
             }
-            let wingW: CGFloat = activePlayingCount > 1 ? 58 : 48
-            return CGSize(width: symmetricPillWidth(wingWidth: wingW), height: notchHeight)
+            let w: CGFloat = activePlayingCount > 1 ? 216 : 196
+            return CGSize(width: w, height: 28)
         }
         if power.percent <= 20 && !power.isPluggedIn {
-            return CGSize(width: symmetricPillWidth(wingWidth: 54), height: notchHeight)
+            return CGSize(width: notchWidth, height: 28)
         }
-        return CGSize(width: notchWidth, height: notchHeight)
+        return CGSize(width: notchWidth, height: 0)
+    }
+
+    var bodyCornerRadius: CGFloat {
+        if isExpanded { return 26 }
+        if isShowingTallCard { return 21 }
+        if bodySize.height >= 30 { return 16 }
+        return 14
     }
 
     var isShowingTallCard: Bool {
@@ -195,10 +202,16 @@ final class IslandState: ObservableObject {
         if isExpanded || isShowingTallCard || isShowingCompactLyricsStrip {
             return Self.liquidExpandSpring
         }
-        if activeHUD != nil || track.isPlaying || timerRunning {
+        if bodySize.height > 0 {
             return Self.liquidMorphSpring
         }
         return Self.liquidCollapseSpring
+    }
+
+    var currentLyricText: String? {
+        guard case .loaded(let bundle) = lyricsState, bundle.isSynced,
+              activeLyricIndex >= 0, activeLyricIndex < bundle.lines.count else { return nil }
+        return bundle.lines[activeLyricIndex].text
     }
 
     func tr(_ key: LKey) -> String {
@@ -211,10 +224,25 @@ final class IslandState: ObservableObject {
         }
     }
 
-    var currentLyricText: String? {
-        guard case .loaded(let bundle) = lyricsState, bundle.isSynced,
-              activeLyricIndex >= 0, activeLyricIndex < bundle.lines.count else { return nil }
-        return bundle.lines[activeLyricIndex].text
+    func setNotificationMode(_ mode: NotificationPreviewMode) {
+        withAnimation(Self.liquidMorphSpring) {
+            notificationMode = mode
+        }
+    }
+
+    func tabTitle(_ tab: IslandTab) -> String {
+        switch tab {
+        case .music: return tr(.tabMusic)
+        case .timer: return tr(.tabTimer)
+        case .system: return tr(.tabSystem)
+        case .settings: return tr(.tabSettings)
+        }
+    }
+
+    func displayNotificationBody(_ banner: NotificationBanner) -> String {
+        if banner.body == "New message" { return tr(.newMessage) }
+        if banner.body == "New notification" { return tr(.newNotification) }
+        return banner.body.isEmpty ? banner.subtitle : banner.body
     }
 
     // MARK: - Lifecycle
@@ -374,7 +402,6 @@ final class IslandState: ObservableObject {
     }
 
     private func handleMediaBatch(_ batch: MediaSnapshotBatch) {
-        // 1. Update per-bundle artwork & accent caches
         for (key, img) in batch.updatedArtworks {
             artworksByBundle[key] = img
             accentByBundle[key] = extractAccentColor(from: img)
@@ -384,7 +411,6 @@ final class IslandState: ObservableObject {
             accentByBundle.removeValue(forKey: key)
         }
 
-        // 2. Track which player most recently started playing or switched songs
         for p in batch.players {
             let key = p.bundleId.isEmpty ? "default" : p.bundleId
             let wasPlaying = previousPlayingByBundle[key] ?? false
@@ -409,13 +435,11 @@ final class IslandState: ObservableObject {
             players = batch.players
         }
 
-        // 3. Clear manual lock if the locked app closed / vanished
         if let locked = lockedPlayerBundleId,
            !players.contains(where: { $0.bundleId == locked }) {
             lockedPlayerBundleId = nil
         }
 
-        // 4. Resolve active player using User Lock OR Smart Recency Priority
         let resolved = resolveActiveTrack()
         applyResolvedTrack(resolved, allowSneakPeek: true)
     }
@@ -423,13 +447,11 @@ final class IslandState: ObservableObject {
     private func resolveActiveTrack() -> TrackInfo {
         guard !players.isEmpty else { return TrackInfo() }
 
-        // Priority 1: User explicitly locked a player from the source switcher
         if let locked = lockedPlayerBundleId,
            let match = players.first(where: { $0.bundleId == locked }) {
             return match
         }
 
-        // Priority 2 (Smart Auto): Among actively playing apps, choose the one that most recently started/switched
         let playing = players.filter { $0.isPlaying }
         if !playing.isEmpty {
             for key in recentlyActiveOrder {
@@ -443,7 +465,6 @@ final class IslandState: ObservableObject {
             return playing[0]
         }
 
-        // Priority 3: All apps paused -> stay on current app if still present, else primary, else first
         if !track.bundleId.isEmpty,
            let keep = players.first(where: { $0.bundleId == track.bundleId }) {
             return keep
@@ -471,7 +492,6 @@ final class IslandState: ObservableObject {
         artwork = artworkFor(bundleId: resolved.bundleId)
         accentColor = accentFor(bundleId: resolved.bundleId)
 
-        // Automatic Song-Change Sneak Peek pop-up when song advances to a new track
         if !hasInitializedMedia {
             hasInitializedMedia = true
             if resolved.isAvailable {
@@ -492,7 +512,6 @@ final class IslandState: ObservableObject {
             lastAnnouncedTrackKey = resolved.trackKey
         }
 
-        // Sync 4-source lyrics whenever the active song changes
         if resolved.isAvailable && (resolved.trackKey != prevKey || resolved.bundleId != prevBundle) {
             lyricsOffsetSeconds = trackOffsets[resolved.trackKey] ?? 0
             activeLyricIndex = -1
@@ -565,7 +584,11 @@ final class IslandState: ObservableObject {
         for i in 0..<bundle.lines.count {
             if bundle.lines[i].time <= adjusted { idx = i } else { break }
         }
-        if idx != activeLyricIndex { activeLyricIndex = idx }
+        if idx != activeLyricIndex {
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+                activeLyricIndex = idx
+            }
+        }
     }
 
     private var activeTargetBundleId: String? {
@@ -585,15 +608,6 @@ final class IslandState: ObservableObject {
         withAnimation(Self.liquidMorphSpring) { selectedTab = tab }
     }
 
-    func tabTitle(_ tab: IslandTab) -> String {
-        switch tab {
-        case .music: return tr(.tabMusic)
-        case .timer: return tr(.tabTimer)
-        case .system: return tr(.tabSystem)
-        case .settings: return tr(.tabSettings)
-        }
-    }
-
     func toggleLyricsDrawer() {
         withAnimation(Self.liquidMorphSpring) { showLyricsDrawer.toggle() }
         if showLyricsDrawer && track.isAvailable {
@@ -601,27 +615,38 @@ final class IslandState: ObservableObject {
         }
     }
 
-    // MARK: - Dual-Engine Notifications
-
-    func displayNotificationBody(_ banner: NotificationBanner) -> String {
-        if banner.body == "New message" { return tr(.newMessage) }
-        if banner.body == "New notification" { return tr(.newNotification) }
-        return banner.body.isEmpty ? banner.subtitle : banner.body
-    }
+    // MARK: - Dual-Engine Notifications (User-Configurable Full Text vs All vs Off)
 
     func presentNotification(_ banner: NotificationBanner) {
+        if banner.isMutedByFocus {
+            lastNotificationWasFocusMuted = true
+        } else if !banner.isGenericFallback {
+            lastNotificationWasFocusMuted = false
+        }
+
+        guard notificationMode != .off else { return }
+
+        // Always keep recent history updated
+        if !banner.isGenericFallback || notificationMode == .allAlerts {
+            notificationHistory.insert(banner, at: 0)
+            if notificationHistory.count > 16 { notificationHistory.removeLast() }
+        }
+
+        // In "Full Text Only" mode, NEVER pop up generic "New message" / "New notification" placeholders!
+        if banner.isGenericFallback && notificationMode == .fullOnly {
+            return
+        }
+
+        // Don't overwrite a real full-text banner with a generic Engine A fallback
         if let existing = activeNotification,
-           Date().timeIntervalSince(existing.receivedAt) < 1.8,
+           Date().timeIntervalSince(existing.receivedAt) < 2.0,
            (existing.bundleId.caseInsensitiveCompare(banner.bundleId) == .orderedSame ||
             existing.appName.caseInsensitiveCompare(banner.appName) == .orderedSame),
-           (banner.body == "New message" || banner.body == "New notification"),
-           existing.body != "New message" && existing.body != "New notification" {
+           banner.isGenericFallback && !existing.isGenericFallback {
             return
         }
 
         notifDismissItem?.cancel()
-        notificationHistory.insert(banner, at: 0)
-        if notificationHistory.count > 16 { notificationHistory.removeLast() }
         activeNotificationIcon = notifEngine?.iconForBanner(banner)
 
         withAnimation(Self.liquidExpandSpring) {
@@ -640,6 +665,9 @@ final class IslandState: ObservableObject {
     }
 
     func enrichOrPresentNotification(bundleOrApp: String, title: String, subtitle: String, body: String) {
+        guard notificationMode != .off else { return }
+        lastNotificationWasFocusMuted = false
+
         if var current = activeNotification,
            Date().timeIntervalSince(current.receivedAt) < 3.5,
            (current.bundleId.caseInsensitiveCompare(bundleOrApp) == .orderedSame ||
@@ -649,6 +677,7 @@ final class IslandState: ObservableObject {
             current.subtitle = subtitle
             current.body = body
             current.isMutedByFocus = false
+            current.isGenericFallback = false
             activeNotification = current
             if let idx = notificationHistory.firstIndex(where: { $0.id == current.id }) {
                 notificationHistory[idx] = current
@@ -662,7 +691,9 @@ final class IslandState: ObservableObject {
             bundleId: resolved?.bundleId ?? (bundleOrApp.contains(".") ? bundleOrApp : ""),
             title: title,
             subtitle: subtitle,
-            body: body
+            body: body,
+            isMutedByFocus: false,
+            isGenericFallback: false
         )
         presentNotification(banner)
     }
@@ -689,7 +720,21 @@ final class IslandState: ObservableObject {
     // MARK: - Live Testers
 
     func triggerRealSystemNotification() {
+        // Also preview a full-text message if user is testing in Full Text mode while Accessibility/Focus blocks OS banner
         notifEngine?.sendRealSystemTestNotification()
+        if !notifAXTrusted {
+            let demo = NotificationBanner(
+                appName: "Telegram",
+                bundleId: "ru.keepcoder.Telegram",
+                title: "NizomiyIsland",
+                subtitle: "",
+                body: language == .uz ? "To'liq xabar ko'rinishi tayyor!"
+                    : (language == .ru ? "Полный текст сообщений готов!" : "Full message preview ready!"),
+                isMutedByFocus: false,
+                isGenericFallback: false
+            )
+            presentNotification(demo)
+        }
     }
 
     func triggerAirPodsDemo() {
@@ -733,6 +778,7 @@ final class IslandState: ObservableObject {
 
     func setExpanded(_ value: Bool) {
         guard isExpanded != value else { return }
+        if !value { isMenuOpenHold = false }
         if value {
             updateClock()
             stats = hardware.sampleSystemStats()

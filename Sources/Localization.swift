@@ -12,21 +12,11 @@ enum AppLanguage: String, CaseIterable, Equatable {
         case .en: return "English"
         }
     }
-
-    var shortCode: String {
-        switch self {
-        case .uz: return "UZ"
-        case .ru: return "RU"
-        case .en: return "EN"
-        }
-    }
 }
 
 enum LKey {
     // Tabs
     case tabMusic, tabTimer, tabSystem, tabSettings
-    // Header
-    case pinOpen, unpin
     // Music & Switcher
     case notPlaying, playersHint, lyrics, autoMode, soloMode, playerFallback
     case searchingLyrics, noLyricsFound, synced, plain
@@ -39,10 +29,12 @@ enum LKey {
     // Transient HUDs
     case audioOutput, driveConnected, driveEjected, openBtn
     case downloadComplete, revealBtn, muteLabel, capsOn, capsOff
-    case connected, disconnected, newMessage, newNotification
+    case connected, disconnected, chargingLabel, batteryLabel
+    case newMessage, newNotification
     // Settings
-    case languageLabel, systemIntegration
-    case statusFullOSD, statusFullPreview, statusGrantNeeded, grantBtn
+    case languageLabel, notifModeLabel, notifFullOnly, notifAllAlerts, notifOff
+    case systemIntegration
+    case statusFullOSD, statusFullPreview, statusFocusHint, statusGrantNeeded, grantBtn
     case replaceNativeOSD, badgeOn, autoSongToast, hardwareHUDs, compactLyricsNotch
     case testAlert, testSong, testAirPods, testCharge
     // Menu Bar
@@ -60,8 +52,6 @@ extension AppLanguage {
             case .tabTimer: return "Timer"
             case .tabSystem: return "System"
             case .tabSettings: return "Settings"
-            case .pinOpen: return "Pin Open"
-            case .unpin: return "Unpin"
             case .notPlaying: return "Not Playing"
             case .playersHint: return "Yandex Music, YouTube, Spotify, Apple Music"
             case .lyrics: return "Lyrics"
@@ -98,19 +88,26 @@ extension AppLanguage {
             case .capsOff: return "Off"
             case .connected: return "Connected"
             case .disconnected: return "Disconnected"
+            case .chargingLabel: return "Charging"
+            case .batteryLabel: return "Battery"
             case .newMessage: return "New message"
             case .newNotification: return "New notification"
             case .languageLabel: return "Language"
+            case .notifModeLabel: return "Alerts"
+            case .notifFullOnly: return "Full Text"
+            case .notifAllAlerts: return "All"
+            case .notifOff: return "Off"
             case .systemIntegration: return "System Integration"
-            case .statusFullOSD: return "Full Mode · Native OSD Replaced + Message Preview"
-            case .statusFullPreview: return "Full Mode · Message Preview Active"
-            case .statusGrantNeeded: return "Grant System Override for OSD Blocker & Full Messages"
+            case .statusFullOSD: return "Active · Native OSD Replaced + Full Message Preview"
+            case .statusFullPreview: return "Active · Full Message Preview Ready"
+            case .statusFocusHint: return "Turn Focus / DND OFF to reveal full message text"
+            case .statusGrantNeeded: return "Grant System Override for Full Messages & OSD Blocker"
             case .grantBtn: return "Grant"
             case .replaceNativeOSD: return "Replace macOS Volume & Brightness HUD"
             case .badgeOn: return "ON"
             case .autoSongToast: return "Auto Pop-Up on Song Change"
             case .hardwareHUDs: return "Hardware & Action HUDs (AirPods, Drives, Caps)"
-            case .compactLyricsNotch: return "Compact Live Lyrics in Closed Notch"
+            case .compactLyricsNotch: return "Compact Live Lyrics Under Notch"
             case .testAlert: return "Alert"
             case .testSong: return "Song"
             case .testAirPods: return "AirPods"
@@ -132,8 +129,6 @@ extension AppLanguage {
             case .tabTimer: return "Taymer"
             case .tabSystem: return "Tizim"
             case .tabSettings: return "Sozlamalar"
-            case .pinOpen: return "Ochiq qoldirish"
-            case .unpin: return "Qulfdan chiqarish"
             case .notPlaying: return "Ijro etilmayapti"
             case .playersHint: return "Yandex Music, YouTube, Spotify, Apple Music"
             case .lyrics: return "Matn"
@@ -170,19 +165,26 @@ extension AppLanguage {
             case .capsOff: return "O'chiq"
             case .connected: return "Ulandi"
             case .disconnected: return "Uzildi"
+            case .chargingLabel: return "Quvvatlanmoqda"
+            case .batteryLabel: return "Batareya"
             case .newMessage: return "Yangi xabar"
             case .newNotification: return "Yangi bildirishnoma"
             case .languageLabel: return "Til"
+            case .notifModeLabel: return "Xabarlar"
+            case .notifFullOnly: return "To'liq matn"
+            case .notifAllAlerts: return "Barchasi"
+            case .notifOff: return "O'chiq"
             case .systemIntegration: return "Tizim ruxsatlari"
-            case .statusFullOSD: return "To'liq rejim · Tizim HUD almashtirildi + Xabar matni"
-            case .statusFullPreview: return "To'liq rejim · Xabar matni faol"
-            case .statusGrantNeeded: return "Tizim HUD va to'liq xabarlar uchun ruxsat bering"
+            case .statusFullOSD: return "Faol · Tizim HUD almashtirildi + To'liq xabar matni"
+            case .statusFullPreview: return "Faol · To'liq xabar matni tayyor"
+            case .statusFocusHint: return "To'liq matn uchun Focus / Bezovta qilmaslikni o'chiring"
+            case .statusGrantNeeded: return "To'liq xabar va tizim HUD uchun ruxsat bering"
             case .grantBtn: return "Ruxsat"
             case .replaceNativeOSD: return "macOS ovoz va yorqinlik oynasini almashtirish"
             case .badgeOn: return "FAOL"
             case .autoSongToast: return "Qo'shiq almashganda avtomatik ko'rsatish"
             case .hardwareHUDs: return "Qurilma bildirishnomalari (AirPods, Disk, Caps)"
-            case .compactLyricsNotch: return "Yopiq notch ostida jonli qo'shiq matni"
+            case .compactLyricsNotch: return "Cholka ostida jonli qo'shiq matni"
             case .testAlert: return "Xabar"
             case .testSong: return "Qo'shiq"
             case .testAirPods: return "AirPods"
@@ -204,8 +206,6 @@ extension AppLanguage {
             case .tabTimer: return "Таймер"
             case .tabSystem: return "Система"
             case .tabSettings: return "Настройки"
-            case .pinOpen: return "Закрепить"
-            case .unpin: return "Открепить"
             case .notPlaying: return "Не воспроизводится"
             case .playersHint: return "Яндекс Музыка, YouTube, Spotify, Apple Music"
             case .lyrics: return "Текст"
@@ -242,19 +242,26 @@ extension AppLanguage {
             case .capsOff: return "Выкл"
             case .connected: return "Подключено"
             case .disconnected: return "Отключено"
+            case .chargingLabel: return "Зарядка"
+            case .batteryLabel: return "Батарея"
             case .newMessage: return "Новое сообщение"
             case .newNotification: return "Новое уведомление"
             case .languageLabel: return "Язык"
+            case .notifModeLabel: return "Уведом."
+            case .notifFullOnly: return "Полный текст"
+            case .notifAllAlerts: return "Все"
+            case .notifOff: return "Выкл"
             case .systemIntegration: return "Системные права"
-            case .statusFullOSD: return "Полный режим · Системный HUD заменён + Текст"
-            case .statusFullPreview: return "Полный режим · Просмотр сообщений активен"
-            case .statusGrantNeeded: return "Дайте доступ для замены HUD и полных уведомлений"
+            case .statusFullOSD: return "Активно · Системный HUD заменён + Полный текст"
+            case .statusFullPreview: return "Активно · Полный текст уведомлений готов"
+            case .statusFocusHint: return "Отключите Фокус / Не беспокоить для текста сообщений"
+            case .statusGrantNeeded: return "Дайте доступ для текста уведомлений и замены HUD"
             case .grantBtn: return "Доступ"
             case .replaceNativeOSD: return "Заменять системный HUD громкости и яркости"
             case .badgeOn: return "ВКЛ"
             case .autoSongToast: return "Показывать карточку при смене трека"
             case .hardwareHUDs: return "Системные HUD (AirPods, Диски, Caps)"
-            case .compactLyricsNotch: return "Живой текст песни под закрытой чёлкой"
+            case .compactLyricsNotch: return "Живой текст песни под чёлкой"
             case .testAlert: return "Уведом."
             case .testSong: return "Трек"
             case .testAirPods: return "AirPods"

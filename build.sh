@@ -21,7 +21,7 @@ if [ -f "$DIR/Assets/AppIcon.icns" ]; then
     cp "$DIR/Assets/AppIcon.icns" "$TMP_APP/Contents/Resources/AppIcon.icns"
 fi
 
-echo "[2/4] Compiling NizomiyIsland v4.1 Swift 6 app (arm64)..."
+echo "[2/4] Compiling NizomiyIsland v4.2 Swift 6 app (arm64)..."
 swiftc -O \
     -target arm64-apple-macosx14.0 \
     -framework AppKit \

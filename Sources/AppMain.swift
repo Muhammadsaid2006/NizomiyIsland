@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastEvalTime: CFAbsoluteTime = 0
 
     private let panelWidth: CGFloat = 560
-    private let panelHeight: CGFloat = 510
+    private let panelHeight: CGFloat = 520
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -117,7 +117,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: state.tr(.menuOpenClose), action: #selector(toggleIsland), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: state.tr(.menuToggleLyrics), action: #selector(toggleLyrics), keyEquivalent: ""))
 
-        // Language Submenu (O'zbek / Русский / English)
         let langParent = NSMenuItem(title: state.tr(.menuLanguage), action: nil, keyEquivalent: "")
         let langSub = NSMenu()
         for lang in AppLanguage.allCases {
@@ -143,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
     }
 
-    // MARK: - Smooth Hover & Click State Machine
+    // MARK: - 2-Zone Hover & Click Engine (100% Clear of macOS 27.3 Live Activities Chevron ^)
 
     private func setupPointerEngine() {
         let throttledCheck: () -> Void = { [weak self] in
@@ -163,11 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clickGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self else { return }
-                if self.state.isExpanded && !self.state.isPinnedOpen && !self.pointerInIsland(paddingX: 10, paddingBottom: 10) {
+                if self.state.isExpanded && !self.pointerInIsland(paddingX: 10, paddingBottom: 10) {
                     self.collapseWorkItem?.cancel()
                     self.collapseWorkItem = nil
+                    self.state.isMenuOpenHold = false
                     self.state.setExpanded(false)
-                } else if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInNotchTrigger() {
+                } else if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInTriggerZone() {
                     self.expandWorkItem?.cancel()
                     self.expandWorkItem = nil
                     self.state.setExpanded(true)
@@ -176,51 +176,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func pointerInIsland(paddingX: CGFloat, paddingBottom: CGFloat) -> Bool {
+    // Zone 1: Hardware Notch ONLY — leaves 6pt safety margin inside right edge so macOS 27.3's
+    // Live Activities chevron (^) immediately right of the notch NEVER triggers or loses clicks!
+    private func pointerInHardwareNotch() -> Bool {
         guard let screen = targetScreen() else { return false }
         let loc = NSEvent.mouseLocation
         let sf = screen.frame
-        let size = state.currentSize
-        let w = max(size.width, state.notchWidth) + paddingX * 2
-        let h = size.height + paddingBottom
-        let rect = NSRect(x: sf.midX - w / 2, y: sf.maxY - h, width: w, height: h)
+        let leftX = sf.midX - state.notchWidth / 2 + 2
+        let rightX = sf.midX + state.notchWidth / 2 - 6
+        let rect = NSRect(
+            x: leftX,
+            y: sf.maxY - state.notchHeight,
+            width: max(40, rightX - leftX),
+            height: state.notchHeight
+        )
         return rect.contains(loc)
     }
 
-    private func pointerInNotchTrigger() -> Bool {
-        guard let screen = targetScreen() else { return false }
+    // Zone 2: Visible Island Body strictly BELOW the menu bar (y <= sf.maxY - notchHeight)
+    private func pointerInBody(paddingX: CGFloat, paddingBottom: CGFloat) -> Bool {
+        let body = state.bodySize
+        guard body.height > 0.5, let screen = targetScreen() else { return false }
         let loc = NSEvent.mouseLocation
         let sf = screen.frame
-        let size = state.currentSize
-        let w = max(size.width, state.notchWidth) + 8
-        let h = max(size.height, state.notchHeight) + 2
-        let rect = NSRect(x: sf.midX - w / 2, y: sf.maxY - h, width: w, height: h)
+        let w = body.width + paddingX * 2
+        let h = body.height + paddingBottom
+        let rect = NSRect(
+            x: sf.midX - w / 2,
+            y: sf.maxY - state.notchHeight - h,
+            width: w,
+            height: h
+        )
         return rect.contains(loc)
+    }
+
+    private func pointerInIsland(paddingX: CGFloat, paddingBottom: CGFloat) -> Bool {
+        pointerInHardwareNotch() || pointerInBody(paddingX: paddingX, paddingBottom: paddingBottom)
+    }
+
+    private func pointerInTriggerZone() -> Bool {
+        pointerInHardwareNotch() || pointerInBody(paddingX: 2, paddingBottom: 2)
     }
 
     private func evaluatePointer() {
-        let overExactSurface = pointerInIsland(paddingX: 4, paddingBottom: 4)
-        if panel?.ignoresMouseEvents == overExactSurface {
-            panel?.ignoresMouseEvents = !overExactSurface
+        let overInteractiveSurface = pointerInIsland(paddingX: 2, paddingBottom: 4)
+        if panel?.ignoresMouseEvents == overInteractiveSurface {
+            panel?.ignoresMouseEvents = !overInteractiveSurface
         }
 
         if !state.isExpanded {
             collapseWorkItem?.cancel()
             collapseWorkItem = nil
 
-            if !state.isShowingTallCard && pointerInNotchTrigger() {
+            if !state.isShowingTallCard && pointerInTriggerZone() {
                 if expandWorkItem == nil {
                     let item = DispatchWorkItem { [weak self] in
                         Task { @MainActor in
                             guard let self = self else { return }
                             self.expandWorkItem = nil
-                            if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInNotchTrigger() {
+                            if !self.state.isExpanded && !self.state.isShowingTallCard && self.pointerInTriggerZone() {
                                 self.state.setExpanded(true)
                             }
                         }
                     }
                     expandWorkItem = item
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: item)
                 }
             } else {
                 expandWorkItem?.cancel()
@@ -230,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             expandWorkItem?.cancel()
             expandWorkItem = nil
 
-            let keepOpen = state.isPinnedOpen || pointerInIsland(paddingX: 24, paddingBottom: 24)
+            let keepOpen = state.isMenuOpenHold || pointerInIsland(paddingX: 22, paddingBottom: 22)
             if keepOpen {
                 collapseWorkItem?.cancel()
                 collapseWorkItem = nil
@@ -239,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Task { @MainActor in
                         guard let self = self else { return }
                         self.collapseWorkItem = nil
-                        if !self.state.isPinnedOpen && !self.pointerInIsland(paddingX: 20, paddingBottom: 20) {
+                        if !self.state.isMenuOpenHold && !self.pointerInIsland(paddingX: 18, paddingBottom: 18) {
                             self.state.setExpanded(false)
                         }
                     }
@@ -258,14 +278,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleIsland() {
         let next = !state.isExpanded
-        state.isPinnedOpen = next
+        state.isMenuOpenHold = next
         state.setExpanded(next)
     }
 
     @objc private func toggleLyrics() {
         state.selectTab(.music)
         if !state.isExpanded {
-            state.isPinnedOpen = true
+            state.isMenuOpenHold = true
             state.setExpanded(true)
             if !state.showLyricsDrawer { state.toggleLyricsDrawer() }
         } else {
@@ -274,22 +294,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func sendRealNotif() {
-        state.isPinnedOpen = false; state.setExpanded(false)
+        state.isMenuOpenHold = false; state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.state.triggerRealSystemNotification() }
     }
 
     @objc private func testSongToast() {
-        state.isPinnedOpen = false; state.setExpanded(false)
+        state.isMenuOpenHold = false; state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { self.state.triggerSongChangeDemo() }
     }
 
     @objc private func testAirPods() {
-        state.isPinnedOpen = false; state.setExpanded(false)
+        state.isMenuOpenHold = false; state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.state.triggerAirPodsDemo() }
     }
 
     @objc private func testCharging() {
-        state.isPinnedOpen = false; state.setExpanded(false)
+        state.isMenuOpenHold = false; state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.state.triggerPowerDemo() }
     }
 

@@ -78,6 +78,12 @@ enum LyricsLoadState: Equatable {
     case notFound
 }
 
+enum NotificationPreviewMode: String, CaseIterable, Equatable {
+    case fullOnly = "fullOnly"
+    case allAlerts = "allAlerts"
+    case off = "off"
+}
+
 struct NotificationBanner: Identifiable, Equatable {
     let id: UUID = UUID()
     let appName: String
@@ -86,6 +92,7 @@ struct NotificationBanner: Identifiable, Equatable {
     var subtitle: String
     var body: String
     var isMutedByFocus: Bool = false
+    var isGenericFallback: Bool = false
     let receivedAt: Date = Date()
 
     var dedupKey: String {

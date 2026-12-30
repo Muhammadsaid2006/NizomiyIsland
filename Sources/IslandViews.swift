@@ -2,10 +2,9 @@ import AppKit
 import SwiftUI
 
 private struct IslandMorphKey: Equatable {
-    let width: CGFloat
-    let height: CGFloat
-    let topRadius: CGFloat
-    let bottomRadius: CGFloat
+    let bodyWidth: CGFloat
+    let bodyHeight: CGFloat
+    let cornerRadius: CGFloat
     let isExpanded: Bool
     let isTallCard: Bool
     let isLyricsStrip: Bool
@@ -15,17 +14,23 @@ struct IslandRootView: View {
     @ObservedObject var state: IslandState
 
     var body: some View {
-        let size = state.currentSize
+        let bodySize = state.bodySize
+        let totalW = max(state.notchWidth, bodySize.width)
+        let totalH = state.notchHeight + bodySize.height
         let tallCard = state.isShowingTallCard
         let lyricsStrip = state.isShowingCompactLyricsStrip
-        let topR: CGFloat = state.isExpanded ? 13 : (tallCard ? 10 : (lyricsStrip ? 9 : 6))
-        let bottomR: CGFloat = state.isExpanded ? 26 : (tallCard ? 21 : (lyricsStrip ? 16 : 10))
-        let shape = DynamicIslandShape(topRadius: topR, bottomRadius: bottomR)
+        let cornerR = state.bodyCornerRadius
+        let shape = UnderNotchIslandShape(
+            neckWidth: state.notchWidth,
+            neckHeight: state.notchHeight,
+            bodyWidth: bodySize.width,
+            bodyHeight: bodySize.height,
+            cornerRadius: cornerR
+        )
         let morphKey = IslandMorphKey(
-            width: size.width,
-            height: size.height,
-            topRadius: topR,
-            bottomRadius: bottomR,
+            bodyWidth: bodySize.width,
+            bodyHeight: bodySize.height,
+            cornerRadius: cornerR,
             isExpanded: state.isExpanded,
             isTallCard: tallCard,
             isLyricsStrip: lyricsStrip
@@ -33,84 +38,66 @@ struct IslandRootView: View {
         let anim = state.activeMorphAnimation
 
         ZStack(alignment: .top) {
-            // Pure Apple OLED matte black shell — zero neon glow, zero colored border
+            // Pure Apple OLED matte black shell — strictly clears the menu bar & Live Activities chevron (^)
             shape
                 .fill(Color.black)
                 .shadow(
-                    color: Color.black.opacity(state.isExpanded ? 0.48 : (tallCard ? 0.36 : (lyricsStrip ? 0.24 : 0.0))),
+                    color: Color.black.opacity(state.isExpanded ? 0.48 : (bodySize.height > 0 ? 0.34 : 0.0)),
                     radius: state.isExpanded ? 22 : (tallCard ? 12 : 8),
                     x: 0,
-                    y: state.isExpanded ? 11 : 6
+                    y: state.isExpanded ? 11 : 5
                 )
 
-            // Fixed-width content layers cleanly masked inside the liquid morphing shape
-            ZStack(alignment: .top) {
-                if state.isExpanded {
-                    expandedBody
-                        .frame(width: IslandState.expandedWidth - 44, alignment: .top)
-                        .padding(.top, state.notchHeight + 4)
-                        .padding(.bottom, 22)
-                        .transition(.liquidReveal)
-                } else if let banner = state.activeNotification {
-                    notificationBannerView(banner)
-                        .frame(width: 322, alignment: .leading)
-                        .padding(.top, state.notchHeight - 2)
-                        .padding(.bottom, 14)
-                        .transition(.liquidReveal)
-                } else if let hud = state.activeHUD {
-                    transientHUDView(hud)
-                        .transition(tallCard ? .liquidReveal : .liquidPill)
-                } else {
-                    compactIdleWingsView(totalWidth: size.width)
-                        .transition(lyricsStrip ? .liquidReveal : .liquidPill)
+            // ALL visible content lives strictly BELOW state.notchHeight (0px behind camera, 0px over ^ chevron!)
+            if bodySize.height > 0.5 {
+                ZStack(alignment: .top) {
+                    if state.isExpanded {
+                        expandedBody
+                            .frame(width: IslandState.expandedWidth - 36, alignment: .top)
+                            .padding(.top, 10)
+                            .padding(.bottom, 18)
+                            .transition(.liquidReveal)
+                    } else if let banner = state.activeNotification {
+                        notificationBannerView(banner)
+                            .frame(width: 332, alignment: .leading)
+                            .padding(.top, 10)
+                            .padding(.bottom, 12)
+                            .transition(.liquidReveal)
+                    } else if let hud = state.activeHUD {
+                        transientHUDView(hud)
+                            .transition(tallCard ? .liquidReveal : .liquidPill)
+                    } else {
+                        compactUnderNotchView(bodyWidth: bodySize.width)
+                            .transition(lyricsStrip ? .liquidReveal : .liquidPill)
+                    }
                 }
+                .frame(width: bodySize.width, height: bodySize.height, alignment: .center)
+                .padding(.top, state.notchHeight)
+                .frame(width: totalW, height: totalH, alignment: .top)
+                .clipShape(shape)
             }
-            .frame(width: size.width, height: size.height, alignment: .top)
-            .clipShape(shape)
         }
-        .frame(width: size.width, height: size.height, alignment: .top)
+        .frame(width: totalW, height: totalH, alignment: .top)
         .animation(anim, value: morphKey)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // MARK: - Mathematically Notch-Safe Symmetric Wing Row
-    // Keeps an exact centered dead-zone (notchWidth + 16pt) over the physical MacBook camera notch
-    // so NO icon, bar, percentage, or lyric ever goes behind the camera.
-
-    private func notchWingRow<Left: View, Right: View>(
-        wingWidth: CGFloat,
-        @ViewBuilder left: () -> Left,
-        @ViewBuilder right: () -> Right
-    ) -> some View {
-        HStack(spacing: 0) {
-            left()
-                .frame(width: wingWidth, alignment: .leading)
-            Color.clear
-                .frame(width: state.notchDeadZone)
-            right()
-                .frame(width: wingWidth, alignment: .trailing)
-        }
-        .frame(width: state.notchDeadZone + wingWidth * 2, height: state.notchHeight)
-    }
-
-    // MARK: - Transient Hardware / System Action HUDs
+    // MARK: - Transient Hardware / System Action HUDs (100% Below Camera & Clear of Live Activities ^)
 
     @ViewBuilder
     private func transientHUDView(_ hud: TransientHUD) -> some View {
         switch hud {
         case .trackChanged(let peek):
             trackSneakPeekView(peek)
-                .frame(width: 318, alignment: .leading)
-                .padding(.top, state.notchHeight - 2)
-                .padding(.bottom, 14)
+                .frame(width: 326, alignment: .leading)
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
                 .onTapGesture { state.handleHUDTap() }
 
         case .bluetooth(let dev):
             bluetoothCardView(dev)
-                .frame(width: 294, alignment: .leading)
-                .padding(.top, state.notchHeight - 2)
-                .padding(.bottom, 14)
+                .frame(width: 306, alignment: .leading)
+                .padding(.vertical, 10)
 
         case .audioRoute(let name, let category):
             HStack(spacing: 10) {
@@ -130,9 +117,8 @@ struct IslandRootView: View {
                 }
                 Spacer()
             }
-            .frame(width: 264, alignment: .leading)
-            .padding(.top, state.notchHeight - 4)
-            .padding(.bottom, 14)
+            .frame(width: 278, alignment: .leading)
+            .padding(.vertical, 10)
 
         case .drive(let info):
             HStack(spacing: 10) {
@@ -159,9 +145,8 @@ struct IslandRootView: View {
                         .background(Capsule().fill(Color.white))
                 }
             }
-            .frame(width: 290, alignment: .leading)
-            .padding(.top, state.notchHeight - 4)
-            .padding(.bottom, 14)
+            .frame(width: 300, alignment: .leading)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
@@ -188,77 +173,81 @@ struct IslandRootView: View {
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(Color.white))
             }
-            .frame(width: 290, alignment: .leading)
-            .padding(.top, state.notchHeight - 4)
-            .padding(.bottom, 14)
+            .frame(width: 300, alignment: .leading)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
         case .volume(let info):
-            notchWingRow(wingWidth: 76) {
-                HStack(spacing: 5) {
-                    Image(systemName: volumeIcon(level: info.level, muted: info.isMuted))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(info.isMuted ? .red : .white)
-                        .frame(width: 15, alignment: .center)
-                    Text(info.isMuted ? state.tr(.muteLabel) : "\(Int(round(info.level * 100)))%")
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(info.isMuted ? .red : .white.opacity(0.92))
-                        .lineLimit(1)
-                }
-            } right: {
-                slimLevelBar(value: info.isMuted ? 0 : info.level, tint: info.isMuted ? .red : .white, width: 66)
+            HStack(spacing: 9) {
+                Image(systemName: volumeIcon(level: info.level, muted: info.isMuted))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(info.isMuted ? .red : .white)
+                    .frame(width: 16, alignment: .center)
+                slimLevelBar(value: info.isMuted ? 0 : info.level, tint: info.isMuted ? .red : .white, width: 132)
+                Text(info.isMuted ? state.tr(.muteLabel) : "\(Int(round(info.level * 100)))%")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(info.isMuted ? .red : .white.opacity(0.92))
+                    .frame(width: 36, alignment: .trailing)
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 14)
 
         case .brightness(let info):
-            notchWingRow(wingWidth: 76) {
-                HStack(spacing: 5) {
-                    Image(systemName: "sun.max.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.yellow)
-                        .frame(width: 15, alignment: .center)
-                    Text("\(Int(round(info.level * 100)))%")
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(.white.opacity(0.92))
-                        .lineLimit(1)
-                }
-            } right: {
-                slimLevelBar(value: info.level, tint: .white, width: 66)
+            HStack(spacing: 9) {
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.yellow)
+                    .frame(width: 16, alignment: .center)
+                slimLevelBar(value: info.level, tint: .white, width: 132)
+                Text("\(Int(round(info.level * 100)))%")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white.opacity(0.92))
+                    .frame(width: 36, alignment: .trailing)
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 14)
 
         case .power(let pluggedIn, let percent):
-            notchWingRow(wingWidth: 54) {
+            HStack(spacing: 8) {
                 Image(systemName: pluggedIn ? "bolt.fill" : "battery.50")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(pluggedIn ? .green : .orange)
-            } right: {
+                Text(pluggedIn ? state.tr(.chargingLabel) : state.tr(.batteryLabel))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                Spacer()
                 Text("\(percent)%")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(pluggedIn ? .green : .orange)
             }
+            .padding(.horizontal, 14)
 
         case .capsLock(let enabled):
-            notchWingRow(wingWidth: 54) {
+            HStack(spacing: 8) {
                 Image(systemName: enabled ? "capslock.fill" : "capslock")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
-            } right: {
+                Spacer()
                 Text(enabled ? state.tr(.capsOn) : state.tr(.capsOff))
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(enabled ? .white : .white.opacity(0.55))
             }
+            .padding(.horizontal, 14)
 
         case .timerDone:
-            notchWingRow(wingWidth: 60) {
+            HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.green)
-            } right: {
+                Spacer()
                 Text(state.tr(.timerDone))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.green)
                     .lineLimit(1)
             }
+            .padding(.horizontal, 14)
         }
     }
 
@@ -371,10 +360,10 @@ struct IslandRootView: View {
         .background(Capsule().fill(Color.white.opacity(0.10)))
     }
 
-    private func slimLevelBar(value: Double, tint: Color, width: CGFloat = 66) -> some View {
+    private func slimLevelBar(value: Double, tint: Color, width: CGFloat) -> some View {
         ZStack(alignment: .leading) {
-            Capsule().fill(Color.white.opacity(0.20)).frame(width: width, height: 4.5)
-            Capsule().fill(tint).frame(width: max(3, width * min(1, max(0, value))), height: 4.5)
+            Capsule().fill(Color.white.opacity(0.20)).frame(width: width, height: 5)
+            Capsule().fill(tint).frame(width: max(4, width * min(1, max(0, value))), height: 5)
         }
     }
 
@@ -385,69 +374,72 @@ struct IslandRootView: View {
         return "speaker.wave.3.fill"
     }
 
-    // MARK: - Compact Idle / Playing / Under-Notch Lyrics / Timer Wings
+    // MARK: - Compact Under-Notch Pill (Playing / Smooth Animated Lyrics / Timer)
 
     @ViewBuilder
-    private func compactIdleWingsView(totalWidth: CGFloat) -> some View {
+    private func compactUnderNotchView(bodyWidth: CGFloat) -> some View {
         if state.timerRunning {
-            notchWingRow(wingWidth: 54) {
+            HStack(spacing: 8) {
                 Image(systemName: "timer")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.orange)
-            } right: {
+                Spacer()
                 Text(state.timerFormatted())
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(.orange)
             }
+            .padding(.horizontal, 14)
         } else if state.track.isPlaying {
             if state.compactLyricsTicker, let line = state.currentLyricText, !line.isEmpty {
-                // Dedicated clean strip strictly BELOW the physical camera notch (zero occlusion!)
-                let topWingW = max(36, (totalWidth - state.notchDeadZone - 28) / 2)
-                VStack(spacing: 0) {
-                    notchWingRow(wingWidth: topWingW) {
-                        compactArtworkTile
-                    } right: {
-                        HStack(spacing: 5) {
-                            if state.activePlayingCount > 1 {
-                                multiCountBadge
-                            }
-                            AudioWaveView(active: true, tint: state.accentColor)
-                        }
-                    }
-
-                    Text(line)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.92))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(width: max(200, totalWidth - 34), height: 20, alignment: .center)
-                        .padding(.bottom, 6)
-                }
-            } else {
-                let wingW: CGFloat = state.activePlayingCount > 1 ? 58 : 48
-                notchWingRow(wingWidth: wingW) {
+                // Silky Apple Music–style smooth vertical gliding lyrics directly under the notch!
+                HStack(spacing: 8) {
                     compactArtworkTile
-                } right: {
-                    HStack(spacing: 5) {
-                        if state.activePlayingCount > 1 {
-                            multiCountBadge
-                        }
+                    ZStack {
+                        Text(line)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.95))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .id("compact-lyric-\(state.activeLyricIndex)-\(line)")
+                            .transition(.lyricGlide)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22, alignment: .center)
+                    .clipped()
+                    .animation(.spring(response: 0.48, dampingFraction: 0.82), value: state.activeLyricIndex)
+
+                    HStack(spacing: 4) {
+                        if state.activePlayingCount > 1 { multiCountBadge }
                         AudioWaveView(active: true, tint: state.accentColor)
                     }
                 }
+                .padding(.horizontal, 12)
+            } else {
+                HStack(spacing: 8) {
+                    compactArtworkTile
+                    Text(state.track.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.88))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 4) {
+                        if state.activePlayingCount > 1 { multiCountBadge }
+                        AudioWaveView(active: true, tint: state.accentColor)
+                    }
+                }
+                .padding(.horizontal, 11)
             }
         } else if state.power.percent <= 20 && !state.power.isPluggedIn {
-            notchWingRow(wingWidth: 54) {
+            HStack(spacing: 8) {
                 Image(systemName: "battery.25")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.red)
-            } right: {
+                Spacer()
                 Text("\(state.power.percent)%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(.red)
             }
-        } else {
-            Color.clear.frame(width: state.notchWidth, height: state.notchHeight)
+            .padding(.horizontal, 14)
         }
     }
 
@@ -457,12 +449,13 @@ struct IslandRootView: View {
             Image(nsImage: art)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
-                .frame(width: 17, height: 17)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .frame(width: 18, height: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
         } else {
             Image(systemName: "music.note")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white.opacity(0.9))
+                .frame(width: 18, height: 18)
         }
     }
 
@@ -484,20 +477,20 @@ struct IslandRootView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.14))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                     Image(systemName: "bell.badge.fill")
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 1.5) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(banner.title.isEmpty ? banner.appName : banner.title)
                         .font(.system(size: 12, weight: .semibold))
@@ -518,7 +511,7 @@ struct IslandRootView: View {
                 if !bodyText.isEmpty {
                     Text(bodyText)
                         .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.76))
+                        .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
                 }
             }
@@ -539,7 +532,7 @@ struct IslandRootView: View {
         .onTapGesture { state.openActiveNotification() }
     }
 
-    // MARK: - Expanded Body
+    // MARK: - Expanded Body (No Pin Button — Pure Clean Header)
 
     private var expandedBody: some View {
         VStack(spacing: 10) {
@@ -583,18 +576,6 @@ struct IslandRootView: View {
             Spacer()
 
             HStack(spacing: 7) {
-                Button {
-                    state.isPinnedOpen.toggle()
-                } label: {
-                    Image(systemName: state.isPinnedOpen ? "pin.fill" : "pin")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(state.isPinnedOpen ? .black : .white.opacity(0.6))
-                        .frame(width: 22, height: 20)
-                        .background(Capsule().fill(state.isPinnedOpen ? Color.white : Color.white.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-                .help(state.isPinnedOpen ? state.tr(.unpin) : state.tr(.pinOpen))
-
                 Text(state.clockText)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
@@ -614,7 +595,7 @@ struct IslandRootView: View {
         }
     }
 
-    // MARK: - Music + Multi-Player Switcher + 4-Source Lyrics Tab
+    // MARK: - Music + Multi-Player Switcher + Silky Animated 4-Source Lyrics Tab
 
     private var musicTabView: some View {
         VStack(spacing: 8) {
@@ -896,15 +877,20 @@ struct IslandRootView: View {
                 case .loaded(let bundle):
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 6) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 ForEach(bundle.lines) { line in
                                     let isActive = bundle.isSynced && (line.id == state.activeLyricIndex)
                                     let isPast = bundle.isSynced && (line.id < state.activeLyricIndex)
                                     Text(line.text)
-                                        .font(.system(size: isActive ? 13.5 : 11.5, weight: isActive ? .semibold : .regular))
-                                        .foregroundColor(isActive ? .white : (isPast ? .white.opacity(0.32) : .white.opacity(0.52)))
+                                        .font(.system(size: 12.6, weight: isActive ? .semibold : .regular))
+                                        .foregroundColor(.white)
+                                        .opacity(isActive ? 1.0 : (isPast ? 0.28 : 0.48))
+                                        .scaleEffect(isActive ? 1.05 : 0.94, anchor: .leading)
+                                        .blur(radius: isActive ? 0.0 : (isPast ? 0.85 : 0.35))
+                                        .offset(y: isActive ? 0 : (isPast ? -1.5 : 1.5))
+                                        .animation(.spring(response: 0.48, dampingFraction: 0.80), value: state.activeLyricIndex)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, isActive ? 1.5 : 0)
+                                        .padding(.vertical, isActive ? 2 : 0)
                                         .id(line.id)
                                         .contentShape(Rectangle())
                                         .onTapGesture {
@@ -914,14 +900,15 @@ struct IslandRootView: View {
                                         }
                                 }
                             }
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 22)
+                            .padding(.trailing, 8)
                         }
                         .mask(
                             LinearGradient(
                                 stops: [
                                     .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: 0.14),
-                                    .init(color: .black, location: 0.86),
+                                    .init(color: .black, location: 0.16),
+                                    .init(color: .black, location: 0.84),
                                     .init(color: .clear, location: 1.0)
                                 ],
                                 startPoint: .top,
@@ -930,7 +917,7 @@ struct IslandRootView: View {
                         )
                         .onChange(of: state.activeLyricIndex) { _, newIdx in
                             if newIdx >= 0 {
-                                withAnimation(.easeInOut(duration: 0.28)) {
+                                withAnimation(.spring(response: 0.58, dampingFraction: 0.84)) {
                                     proxy.scrollTo(newIdx, anchor: .center)
                                 }
                             }
@@ -1051,14 +1038,14 @@ struct IslandRootView: View {
         }
     }
 
-    // MARK: - Settings Tab (Language + Permissions + Toggles + Testers)
+    // MARK: - Settings Tab (Language + Notification Mode + Permissions + Toggles + Testers)
 
     private var settingsTabView: some View {
         VStack(spacing: 6) {
-            // 3-Language Switcher (O'zbek | Русский | English)
+            // 1. Language Switcher (O'zbek | Русский | English)
             HStack(spacing: 6) {
                 Text(state.tr(.languageLabel))
-                    .font(.system(size: 10.8, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer()
                 HStack(spacing: 4) {
@@ -1067,9 +1054,9 @@ struct IslandRootView: View {
                             state.setLanguage(lang)
                         } label: {
                             Text(lang.nativeName)
-                                .font(.system(size: 9.8, weight: .semibold))
+                                .font(.system(size: 9.6, weight: .semibold))
                                 .foregroundColor(state.language == lang ? .black : .white.opacity(0.76))
-                                .padding(.horizontal, 8.5)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(
                                     Capsule().fill(state.language == lang ? Color.white : Color.white.opacity(0.11))
@@ -1080,17 +1067,29 @@ struct IslandRootView: View {
                 }
             }
 
+            // 2. Notification Mode Switcher (Full Text Only | All incl. Focus | Off)
+            HStack(spacing: 6) {
+                Text(state.tr(.notifModeLabel))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.white)
+                Spacer()
+                HStack(spacing: 4) {
+                    notifModePill(.fullOnly, title: state.tr(.notifFullOnly))
+                    notifModePill(.allAlerts, title: state.tr(.notifAllAlerts))
+                    notifModePill(.off, title: state.tr(.notifOff))
+                }
+            }
+
             Divider().background(Color.white.opacity(0.12))
 
+            // 3. System Permissions & Focus Status
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.tr(.systemIntegration))
-                        .font(.system(size: 10.8, weight: .semibold)).foregroundColor(.white)
-                    Text(state.notifAXTrusted
-                         ? (state.osdTapActive ? state.tr(.statusFullOSD) : state.tr(.statusFullPreview))
-                         : state.tr(.statusGrantNeeded))
-                        .font(.system(size: 9.1))
-                        .foregroundColor(state.notifAXTrusted ? .green : .orange)
+                        .font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white)
+                    Text(permissionStatusText)
+                        .font(.system(size: 9.0))
+                        .foregroundColor(permissionStatusColor)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -1098,7 +1097,7 @@ struct IslandRootView: View {
                     Button(state.tr(.grantBtn)) {
                         state.requestNotificationPermission()
                     }
-                    .font(.system(size: 10, weight: .semibold)).foregroundColor(.black)
+                    .font(.system(size: 9.8, weight: .semibold)).foregroundColor(.black)
                     .padding(.horizontal, 9).padding(.vertical, 3)
                     .background(Capsule().fill(Color.white))
                     .buttonStyle(.plain)
@@ -1107,7 +1106,7 @@ struct IslandRootView: View {
 
             HStack(spacing: 6) {
                 Text(state.tr(.replaceNativeOSD))
-                    .font(.system(size: 10.1, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 10.0, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 if state.osdTapActive && state.replaceNativeOSD {
                     Text(state.tr(.badgeOn))
@@ -1122,7 +1121,7 @@ struct IslandRootView: View {
 
             HStack {
                 Text(state.tr(.autoSongToast))
-                    .font(.system(size: 10.1, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 10.0, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 Spacer()
                 Toggle("", isOn: $state.enableSongChangeToast).labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -1130,7 +1129,7 @@ struct IslandRootView: View {
 
             HStack {
                 Text(state.tr(.hardwareHUDs))
-                    .font(.system(size: 10.1, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 10.0, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 Spacer()
                 Toggle("", isOn: $state.enableSystemHUDs).labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -1138,7 +1137,7 @@ struct IslandRootView: View {
 
             HStack {
                 Text(state.tr(.compactLyricsNotch))
-                    .font(.system(size: 10.1, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 10.0, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 Spacer()
                 Toggle("", isOn: $state.compactLyricsTicker).labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -1146,19 +1145,19 @@ struct IslandRootView: View {
 
             HStack(spacing: 5) {
                 testPill(state.tr(.testAlert)) {
-                    state.isPinnedOpen = false; state.setExpanded(false)
+                    state.setExpanded(false)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerRealSystemNotification() }
                 }
                 testPill(state.tr(.testSong)) {
-                    state.isPinnedOpen = false; state.setExpanded(false)
+                    state.setExpanded(false)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerSongChangeDemo() }
                 }
                 testPill(state.tr(.testAirPods)) {
-                    state.isPinnedOpen = false; state.setExpanded(false)
+                    state.setExpanded(false)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerAirPodsDemo() }
                 }
                 testPill(state.tr(.testCharge)) {
-                    state.isPinnedOpen = false; state.setExpanded(false)
+                    state.setExpanded(false)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerPowerDemo() }
                 }
             }
@@ -1167,6 +1166,37 @@ struct IslandRootView: View {
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.white.opacity(0.08)))
+    }
+
+    private var permissionStatusText: String {
+        if !state.notifAXTrusted {
+            return state.tr(.statusGrantNeeded)
+        }
+        if state.lastNotificationWasFocusMuted {
+            return state.tr(.statusFocusHint)
+        }
+        return state.osdTapActive ? state.tr(.statusFullOSD) : state.tr(.statusFullPreview)
+    }
+
+    private var permissionStatusColor: Color {
+        if !state.notifAXTrusted { return .orange }
+        if state.lastNotificationWasFocusMuted { return .yellow }
+        return .green
+    }
+
+    private func notifModePill(_ mode: NotificationPreviewMode, title: String) -> some View {
+        let active = (state.notificationMode == mode)
+        return Button {
+            state.setNotificationMode(mode)
+        } label: {
+            Text(title)
+                .font(.system(size: 9.4, weight: .semibold))
+                .foregroundColor(active ? .black : .white.opacity(0.76))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(active ? Color.white : Color.white.opacity(0.11)))
+        }
+        .buttonStyle(.plain)
     }
 
     private func testPill(_ title: String, action: @escaping () -> Void) -> some View {
