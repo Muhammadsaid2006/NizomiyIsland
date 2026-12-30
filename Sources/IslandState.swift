@@ -300,6 +300,7 @@ final class IslandState: ObservableObject {
         }
         hardware.onBrightnessChanged = { [weak self] info in
             guard let self = self, self.enableSystemHUDs else { return }
+            if case .power = self.activeHUD { return }
             self.showHUD(.brightness(info), duration: 1.8)
         }
         hardware.onCapsLockChanged = { [weak self] on in

@@ -531,6 +531,7 @@ final class HardwareEventsEngine: NSObject {
     // Power
     private var powerRunLoopSource: CFRunLoopSource?
     private var lastPluggedIn: Bool?
+    private var lastPowerChangeTime: CFAbsoluteTime = 0
 
     // Bluetooth
     private var btConnectNotification: IOBluetoothUserNotification?
@@ -697,6 +698,9 @@ final class HardwareEventsEngine: NSObject {
         }
         let changed = !initial && (lastPluggedIn != nil && lastPluggedIn != info.isPluggedIn)
         lastPluggedIn = info.isPluggedIn
+        if changed {
+            lastPowerChangeTime = CFAbsoluteTimeGetCurrent()
+        }
         onPowerUpdate?(info, changed)
     }
 
@@ -986,6 +990,12 @@ final class HardwareEventsEngine: NSObject {
         let b = readBrightness()
         guard b >= 0 else { return }
         if lastBrightness < 0 {
+            lastBrightness = b
+            return
+        }
+        // Ignore macOS's automatic AC/battery display brighten/dim shift right after plugging/unplugging charger
+        // so the Charging animation is NEVER overwritten by a spurious Brightness HUD!
+        if (CFAbsoluteTimeGetCurrent() - lastPowerChangeTime) < 3.5 {
             lastBrightness = b
             return
         }
