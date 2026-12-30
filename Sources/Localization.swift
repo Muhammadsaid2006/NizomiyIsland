@@ -16,7 +16,10 @@ enum AppLanguage: String, CaseIterable, Equatable {
 
 enum LKey {
     // Tabs
-    case tabMusic, tabTimer, tabSystem, tabSettings
+    case tabMusic, tabShelf, tabTimer, tabSystem, tabSettings
+    // Shelf & Clipboard
+    case shelfFilesTab, shelfClipboardTab, dropFilesHere, dropFilesHint
+    case addFilesBtn, airDropBtn, clearBtn, copiedToast, clipboardEmpty, copyHint
     // Music & Switcher
     case notPlaying, playersHint, lyrics, autoMode, soloMode, playerFallback
     case searchingLyrics, noLyricsFound, synced, plain
@@ -49,9 +52,20 @@ extension AppLanguage {
         case .en:
             switch key {
             case .tabMusic: return "Music"
+            case .tabShelf: return "Shelf & Clipboard"
             case .tabTimer: return "Timer"
             case .tabSystem: return "System"
             case .tabSettings: return "Settings"
+            case .shelfFilesTab: return "File Shelf"
+            case .shelfClipboardTab: return "Clipboard"
+            case .dropFilesHere: return "Drop files here"
+            case .dropFilesHint: return "Drag files to notch for quick access & AirDrop"
+            case .addFilesBtn: return "Add"
+            case .airDropBtn: return "AirDrop"
+            case .clearBtn: return "Clear"
+            case .copiedToast: return "Copied!"
+            case .clipboardEmpty: return "Copy any text to save it here (last 20 items)"
+            case .copyHint: return "Click any item to copy back"
             case .notPlaying: return "Not Playing"
             case .playersHint: return "Yandex Music, YouTube, Spotify, Apple Music"
             case .lyrics: return "Lyrics"
@@ -127,9 +141,20 @@ extension AppLanguage {
         case .uz:
             switch key {
             case .tabMusic: return "Musiqa"
+            case .tabShelf: return "Fayl tokchasi va Bufer"
             case .tabTimer: return "Taymer"
             case .tabSystem: return "Tizim"
             case .tabSettings: return "Sozlamalar"
+            case .shelfFilesTab: return "Fayllar"
+            case .shelfClipboardTab: return "Bufer"
+            case .dropFilesHere: return "Fayllarni shu yerga tashlang"
+            case .dropFilesHint: return "Tez ochish, sudrash va AirDrop uchun"
+            case .addFilesBtn: return "Qo'shish"
+            case .airDropBtn: return "AirDrop"
+            case .clearBtn: return "Tozalash"
+            case .copiedToast: return "Nusxalandi!"
+            case .clipboardEmpty: return "Matn nusxalang — oxirgi 20 tasi shu yerda saqlanadi"
+            case .copyHint: return "Qayta nusxalash uchun ustiga bosing"
             case .notPlaying: return "Ijro etilmayapti"
             case .playersHint: return "Yandex Music, YouTube, Spotify, Apple Music"
             case .lyrics: return "Matn"
@@ -205,9 +230,20 @@ extension AppLanguage {
         case .ru:
             switch key {
             case .tabMusic: return "Музыка"
+            case .tabShelf: return "Полка файлов и Буфер"
             case .tabTimer: return "Таймер"
             case .tabSystem: return "Система"
             case .tabSettings: return "Настройки"
+            case .shelfFilesTab: return "Файлы"
+            case .shelfClipboardTab: return "Буфер"
+            case .dropFilesHere: return "Перетащите файлы сюда"
+            case .dropFilesHint: return "Быстрый доступ, перетаскивание и AirDrop"
+            case .addFilesBtn: return "Добавить"
+            case .airDropBtn: return "AirDrop"
+            case .clearBtn: return "Очистить"
+            case .copiedToast: return "Скопировано!"
+            case .clipboardEmpty: return "Скопируйте текст — последние 20 записей появятся здесь"
+            case .copyHint: return "Нажмите, чтобы скопировать снова"
             case .notPlaying: return "Не воспроизводится"
             case .playersHint: return "Яндекс Музыка, YouTube, Spotify, Apple Music"
             case .lyrics: return "Текст"

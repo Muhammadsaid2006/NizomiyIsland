@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct IslandMorphKey: Equatable {
     let width: CGFloat
@@ -565,6 +566,8 @@ struct IslandRootView: View {
             switch state.selectedTab {
             case .music:
                 musicTabView
+            case .shelf:
+                shelfAndClipboardTabView
             case .timer:
                 timerTabView
             case .system:
@@ -958,6 +961,272 @@ struct IslandRootView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.white.opacity(0.07)))
+    }
+
+    // MARK: - File Shelf (AirDrop) & Clipboard History Tab
+
+    private var shelfAndClipboardTabView: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    shelfSubPill(.files, icon: "tray.and.arrow.down.fill", title: "\(state.tr(.shelfFilesTab)) (\(state.shelfFiles.count))")
+                    shelfSubPill(.clipboard, icon: "doc.on.clipboard.fill", title: "\(state.tr(.shelfClipboardTab)) (\(state.clipboardItems.count))")
+                }
+
+                Spacer()
+
+                if state.shelfSubTab == .files {
+                    HStack(spacing: 5) {
+                        Button { state.promptAddShelfFiles() } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "plus").font(.system(size: 9.5, weight: .bold))
+                                Text(state.tr(.addFilesBtn)).font(.system(size: 9.8, weight: .semibold))
+                            }
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 7.5).padding(.vertical, 3.5)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+
+                        if !state.shelfFiles.isEmpty {
+                            Button { state.airDropShelfFiles(state.shelfFiles) } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "airplayaudio").font(.system(size: 9.5, weight: .semibold))
+                                    Text(state.tr(.airDropBtn)).font(.system(size: 9.8, weight: .semibold))
+                                }
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                .background(Capsule().fill(Color.white))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { state.clearShelf() } label: {
+                                Image(systemName: "trash").font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.6))
+                                    .frame(width: 22, height: 20)
+                                    .background(Circle().fill(Color.white.opacity(0.10)))
+                            }
+                            .buttonStyle(.plain)
+                            .help(state.tr(.clearBtn))
+                        }
+                    }
+                } else if !state.clipboardItems.isEmpty {
+                    Button { state.clearClipboard() } label: {
+                        Text(state.tr(.clearBtn))
+                            .font(.system(size: 9.8, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.75))
+                            .padding(.horizontal, 8).padding(.vertical, 3.5)
+                            .background(Capsule().fill(Color.white.opacity(0.11)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if state.shelfSubTab == .files {
+                fileShelfContentView
+            } else {
+                clipboardHistoryContentView
+            }
+        }
+    }
+
+    private func shelfSubPill(_ sub: ShelfSubTab, icon: String, title: String) -> some View {
+        let active = (state.shelfSubTab == sub)
+        return Button { state.selectShelfSubTab(sub) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+                Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundColor(active ? .black : .white.opacity(0.76))
+            .padding(.horizontal, 8.5).padding(.vertical, 4)
+            .background(Capsule().fill(active ? Color.white : Color.white.opacity(0.11)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var fileShelfContentView: some View {
+        let dropBinding = Binding<Bool>(
+            get: { state.isShelfDropTargeted },
+            set: { state.isShelfDropTargeted = $0 }
+        )
+
+        return Group {
+            if state.shelfFiles.isEmpty {
+                VStack(spacing: 5) {
+                    Image(systemName: state.isShelfDropTargeted ? "arrow.down.doc.fill" : "tray.and.arrow.down")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundColor(state.isShelfDropTargeted ? .white : .white.opacity(0.55))
+                    Text(state.tr(.dropFilesHere))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.86))
+                    Text(state.tr(.dropFilesHint))
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.45))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(state.shelfFiles) { item in
+                            VStack(spacing: 4) {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(nsImage: state.shelfIcon(for: item))
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: 40, height: 40)
+                                        .onTapGesture(count: 2) { state.openShelfFile(item) }
+                                        .onTapGesture { state.revealShelfFile(item) }
+
+                                    Button { state.removeShelfFile(item) } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 7.5, weight: .bold))
+                                            .foregroundColor(.white.opacity(0.85))
+                                            .frame(width: 15, height: 15)
+                                            .background(Circle().fill(Color.black.opacity(0.72)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .offset(x: 5, y: -4)
+                                }
+
+                                Text(item.fileName)
+                                    .font(.system(size: 9.8, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.88))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(width: 72)
+
+                                HStack(spacing: 6) {
+                                    Button { state.airDropShelfFiles([item]) } label: {
+                                        Image(systemName: "paperplane.fill")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(state.tr(.airDropBtn))
+
+                                    Button { state.openShelfFile(item) } label: {
+                                        Image(systemName: "arrow.up.right.square")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(state.tr(.openBtn))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.08)))
+                            .onDrag {
+                                NSItemProvider(contentsOf: item.url) ?? NSItemProvider(object: item.url as NSURL)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 114, maxHeight: 114)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(state.isShelfDropTargeted ? 0.16 : 0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(
+                            Color.white.opacity(state.isShelfDropTargeted ? 0.55 : 0.12),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                        )
+                )
+        )
+        .onDrop(of: [UTType.fileURL], isTargeted: dropBinding) { providers in
+            handleFileDrop(providers)
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        var matched = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                matched = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    var resolvedURL: URL?
+                    if let data = item as? Data, let str = String(data: data, encoding: .utf8) {
+                        resolvedURL = URL(string: str)
+                    } else if let url = item as? URL {
+                        resolvedURL = url
+                    }
+                    if let url = resolvedURL {
+                        Task { @MainActor in
+                            state.addShelfFiles([url])
+                        }
+                    }
+                }
+            }
+        }
+        return matched
+    }
+
+    private var clipboardHistoryContentView: some View {
+        Group {
+            if state.clipboardItems.isEmpty {
+                Text(state.tr(.clipboardEmpty))
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.48))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 5) {
+                        ForEach(state.clipboardItems) { item in
+                            let justCopied = (state.copiedClipboardItemId == item.id)
+                            HStack(spacing: 7) {
+                                Button { state.copyClipboardItem(item) } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: justCopied ? "checkmark.circle.fill" : (item.isPinned ? "pin.fill" : "doc.text"))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(justCopied ? .green : (item.isPinned ? .orange : .white.opacity(0.5)))
+                                            .frame(width: 14)
+
+                                        Text(justCopied ? state.tr(.copiedToast) : item.previewLine)
+                                            .font(.system(size: 10.8, weight: justCopied ? .semibold : .regular))
+                                            .foregroundColor(justCopied ? .green : .white.opacity(0.9))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(state.tr(.copyHint))
+
+                                Button { state.togglePinClipboardItem(item) } label: {
+                                    Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                                        .font(.system(size: 9.5))
+                                        .foregroundColor(item.isPinned ? .orange : .white.opacity(0.42))
+                                        .frame(width: 18, height: 18)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { state.deleteClipboardItem(item) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundColor(.white.opacity(0.42))
+                                        .frame(width: 18, height: 18)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(justCopied ? 0.14 : 0.06)))
+                        }
+                    }
+                    .padding(7)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 114, maxHeight: 114)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
     }
 
     // MARK: - Timer Tab

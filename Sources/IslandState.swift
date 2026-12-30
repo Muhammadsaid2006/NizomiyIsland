@@ -107,10 +107,18 @@ final class IslandState: ObservableObject {
     @Published var clockText: String = ""
     @Published var dateText: String = ""
 
+    // File Shelf & Clipboard History
+    @Published var shelfSubTab: ShelfSubTab = .files
+    @Published var shelfFiles: [ShelfFileItem] = []
+    @Published var clipboardItems: [ClipboardHistoryItem] = []
+    @Published var isShelfDropTargeted: Bool = false
+    @Published var copiedClipboardItemId: UUID? = nil
+
     // Subsystems
     private var mediaClient: MediaRemoteClient?
     private var notifEngine: NotificationEngine?
     private let hardware = HardwareEventsEngine()
+    private let shelfEngine = ShelfClipboardEngine()
 
     private var fastTickTimer: Timer?
     private var slowTickTimer: Timer?
@@ -149,6 +157,8 @@ final class IslandState: ObservableObject {
             case .music:
                 let multiExtra: CGFloat = players.count > 1 ? 30 : 0
                 h = (showLyricsDrawer ? 366 : 208) + multiExtra
+            case .shelf:
+                h = 232
             case .settings:
                 h = 316
             case .timer, .system:
@@ -260,6 +270,7 @@ final class IslandState: ObservableObject {
     func tabTitle(_ tab: IslandTab) -> String {
         switch tab {
         case .music: return tr(.tabMusic)
+        case .shelf: return tr(.tabShelf)
         case .timer: return tr(.tabTimer)
         case .system: return tr(.tabSystem)
         case .settings: return tr(.tabSettings)
@@ -344,7 +355,16 @@ final class IslandState: ObservableObject {
         notifEngine?.autoDismissNativeBanners = autoDismissNativeBanners
         notifEngine?.start()
 
-        // 4. Tick Loops
+        // 4. File Shelf (AirDrop) & Clipboard History
+        shelfEngine.onShelfChanged = { [weak self] files in
+            self?.shelfFiles = files
+        }
+        shelfEngine.onClipboardChanged = { [weak self] items in
+            self?.clipboardItems = items
+        }
+        shelfEngine.start()
+
+        // 5. Tick Loops
         slowTickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.handleSlowTick() }
         }
@@ -359,6 +379,7 @@ final class IslandState: ObservableObject {
         hardware.stop()
         mediaClient?.stop()
         notifEngine?.stop()
+        shelfEngine.stop()
         lyricsTask?.cancel()
     }
 
@@ -667,6 +688,40 @@ final class IslandState: ObservableObject {
     func selectTab(_ tab: IslandTab) {
         withAnimation(Self.liquidMorphSpring) { selectedTab = tab }
     }
+
+    func selectShelfSubTab(_ sub: ShelfSubTab) {
+        withAnimation(Self.liquidMorphSpring) { shelfSubTab = sub }
+    }
+
+    func openForFileDrag() {
+        selectedTab = .shelf
+        shelfSubTab = .files
+        setExpanded(true)
+    }
+
+    func addShelfFiles(_ urls: [URL]) { shelfEngine.addFiles(urls) }
+    func removeShelfFile(_ item: ShelfFileItem) { shelfEngine.removeShelfFile(item) }
+    func clearShelf() { shelfEngine.clearShelf() }
+    func shelfIcon(for item: ShelfFileItem) -> NSImage { shelfEngine.icon(for: item) }
+    func openShelfFile(_ item: ShelfFileItem) { shelfEngine.openShelfFile(item) }
+    func revealShelfFile(_ item: ShelfFileItem) { shelfEngine.revealShelfFile(item) }
+    func airDropShelfFiles(_ items: [ShelfFileItem]) { shelfEngine.airDropShelfFiles(items) }
+    func promptAddShelfFiles() { shelfEngine.promptAddFiles() }
+
+    func copyClipboardItem(_ item: ClipboardHistoryItem) {
+        shelfEngine.copyClipboardItem(item)
+        copiedClipboardItemId = item.id
+        let expected = item.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+            if self?.copiedClipboardItemId == expected {
+                self?.copiedClipboardItemId = nil
+            }
+        }
+    }
+
+    func togglePinClipboardItem(_ item: ClipboardHistoryItem) { shelfEngine.togglePinClipboardItem(item) }
+    func deleteClipboardItem(_ item: ClipboardHistoryItem) { shelfEngine.deleteClipboardItem(item) }
+    func clearClipboard() { shelfEngine.clearClipboard() }
 
     func toggleLyricsDrawer() {
         withAnimation(Self.liquidMorphSpring) { showLyricsDrawer.toggle() }

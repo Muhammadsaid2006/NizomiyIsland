@@ -152,7 +152,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self.evaluatePointer() }
         }
 
-        mouseGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { _ in
+        mouseGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            if event.type == .leftMouseDragged {
+                let isDraggingFile = NSPasteboard(name: .drag).types?.contains(.fileURL) ?? false
+                if isDraggingFile {
+                    Task { @MainActor in
+                        guard let self = self else { return }
+                        if !self.state.isExpanded && self.pointerInTriggerZone() {
+                            self.panel?.ignoresMouseEvents = false
+                            self.state.openForFileDrag()
+                            return
+                        }
+                    }
+                }
+            }
             throttledCheck()
         }
         mouseLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in

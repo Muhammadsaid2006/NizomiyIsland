@@ -3,6 +3,7 @@ import SwiftUI
 
 enum IslandTab: String, CaseIterable {
     case music = "Music"
+    case shelf = "Shelf"
     case timer = "Timer"
     case system = "System"
     case settings = "Settings"
@@ -10,10 +11,52 @@ enum IslandTab: String, CaseIterable {
     var icon: String {
         switch self {
         case .music: return "music.note"
+        case .shelf: return "tray.and.arrow.down.fill"
         case .timer: return "timer"
         case .system: return "cpu.fill"
         case .settings: return "gearshape.fill"
         }
+    }
+}
+
+enum ShelfSubTab: String, CaseIterable, Equatable {
+    case files = "files"
+    case clipboard = "clipboard"
+}
+
+struct ShelfFileItem: Identifiable, Equatable {
+    let id: UUID
+    let path: String
+    let addedAt: Date
+
+    init(id: UUID = UUID(), path: String, addedAt: Date = Date()) {
+        self.id = id
+        self.path = path
+        self.addedAt = addedAt
+    }
+
+    var url: URL { URL(fileURLWithPath: path) }
+    var fileName: String { url.lastPathComponent }
+    var exists: Bool { FileManager.default.fileExists(atPath: path) }
+}
+
+struct ClipboardHistoryItem: Identifiable, Equatable {
+    let id: UUID
+    let text: String
+    let copiedAt: Date
+    var isPinned: Bool = false
+
+    init(id: UUID = UUID(), text: String, copiedAt: Date = Date(), isPinned: Bool = false) {
+        self.id = id
+        self.text = text
+        self.copiedAt = copiedAt
+        self.isPinned = isPinned
+    }
+
+    var previewLine: String {
+        text.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

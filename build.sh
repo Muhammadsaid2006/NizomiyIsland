@@ -21,11 +21,12 @@ if [ -f "$DIR/Assets/AppIcon.icns" ]; then
     cp "$DIR/Assets/AppIcon.icns" "$TMP_APP/Contents/Resources/AppIcon.icns"
 fi
 
-echo "[2/4] Compiling NizomiyIsland v4.2 Swift 6 app (arm64)..."
+echo "[2/4] Compiling NizomiyIsland v5.0 Swift 6 app (arm64)..."
 swiftc -O \
     -target arm64-apple-macosx14.0 \
     -framework AppKit \
     -framework SwiftUI \
+    -framework UniformTypeIdentifiers \
     -framework IOKit \
     -framework IOBluetooth \
     -framework CoreAudio \
@@ -41,6 +42,7 @@ swiftc -O \
     "$DIR/Sources/LyricsEngine.swift" \
     "$DIR/Sources/NotificationEngine.swift" \
     "$DIR/Sources/HardwareEventsEngine.swift" \
+    "$DIR/Sources/ShelfClipboardEngine.swift" \
     "$DIR/Sources/IslandState.swift" \
     "$DIR/Sources/NotchShape.swift" \
     "$DIR/Sources/IslandViews.swift" \
