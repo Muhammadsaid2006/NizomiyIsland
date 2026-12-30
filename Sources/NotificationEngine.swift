@@ -220,22 +220,29 @@ final class NotificationEngine {
             guard self.recentEventIds[dedupId] == nil else { return }
             self.recentEventIds[dedupId] = now
 
-            // Wait 120ms so NotificationCenter logs "muted by DND" OR AXObserver reads full banner text
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            // Trigger immediate burst AX banner scans so full sender & message body are captured ASAP
+            if self.axTrusted {
+                for delay in [0.12, 0.32, 0.65] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        Task { @MainActor in self?.scanBannerWindows() }
+                    }
+                }
+            }
+
+            // Wait 260ms so AXObserver has first chance to deliver full sender + body before fallback fires
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
                 Task { @MainActor in
                     guard let self = self else { return }
                     let isMuted = self.pendingDndFlags.removeValue(forKey: uuid) ?? false
                     let appName = self.displayName(forBundleId: bundleId)
-                    let defaultBody = isMuted
-                        ? "New notification (Focus mode active)"
-                        : (self.axTrusted ? "New notification" : "New notification · Enable Accessibility for preview")
+                    let fallbackBody = isMuted ? "New message" : "New notification"
 
                     let banner = NotificationBanner(
                         appName: appName,
                         bundleId: bundleId,
                         title: appName,
                         subtitle: "",
-                        body: defaultBody,
+                        body: fallbackBody,
                         isMutedByFocus: isMuted
                     )
                     self.onNewBanner(banner)

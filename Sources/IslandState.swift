@@ -77,20 +77,20 @@ final class IslandState: ObservableObject {
 
     var currentSize: CGSize {
         if isExpanded {
-            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 346 : 188
+            let h: CGFloat = (selectedTab == .music && showLyricsDrawer) ? 360 : 200
             return CGSize(width: Self.expandedWidth, height: h)
         }
         if activeNotification != nil {
-            return CGSize(width: 360, height: 68)
+            return CGSize(width: 360, height: 76)
         }
         if let hud = activeHUD {
             switch hud {
             case .bluetooth:
-                return CGSize(width: 332, height: 66)
+                return CGSize(width: 332, height: 74)
             case .drive, .download:
-                return CGSize(width: 328, height: 62)
+                return CGSize(width: 328, height: 70)
             case .audioRoute:
-                return CGSize(width: 300, height: 58)
+                return CGSize(width: 300, height: 66)
             case .volume, .brightness:
                 return CGSize(width: notchWidth + 168, height: notchHeight)
             case .power, .timerDone:
@@ -294,7 +294,7 @@ final class IslandState: ObservableObject {
         }
     }
 
-    func fetchLyricsForCurrentTrack() {
+    func fetchLyricsForCurrentTrack(force: Bool = false) {
         let current = track
         guard current.isAvailable else { lyricsState = .idle; return }
         lyricsTask?.cancel()
@@ -303,7 +303,7 @@ final class IslandState: ObservableObject {
 
         let expectedKey = current.trackKey
         lyricsTask = Task { [weak self] in
-            let bundle = await LyricsEngine.shared.fetchLyrics(for: current)
+            let bundle = await LyricsEngine.shared.fetchLyrics(for: current, bypassCache: force)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self = self, self.track.trackKey == expectedKey else { return }
@@ -365,6 +365,17 @@ final class IslandState: ObservableObject {
     // MARK: - Dual-Engine Notifications
 
     func presentNotification(_ banner: NotificationBanner) {
+        // If Engine B already presented the full sender + message text for this exact app within the last 1.5s,
+        // don't overwrite it with Engine A's generic fallback ("New message" / "New notification")!
+        if let existing = activeNotification,
+           Date().timeIntervalSince(existing.receivedAt) < 1.8,
+           (existing.bundleId.caseInsensitiveCompare(banner.bundleId) == .orderedSame ||
+            existing.appName.caseInsensitiveCompare(banner.appName) == .orderedSame),
+           (banner.body == "New message" || banner.body == "New notification"),
+           existing.body != "New message" && existing.body != "New notification" {
+            return
+        }
+
         notifDismissItem?.cancel()
         notificationHistory.insert(banner, at: 0)
         if notificationHistory.count > 16 { notificationHistory.removeLast() }

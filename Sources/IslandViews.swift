@@ -29,13 +29,13 @@ struct IslandRootView: View {
                     expandedBody
                         .frame(width: IslandState.expandedWidth - 44, alignment: .top)
                         .padding(.top, state.notchHeight + 4)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 22)
                         .transition(.opacity)
                 } else if let banner = state.activeNotification {
                     notificationBannerView(banner)
                         .frame(width: 322, alignment: .leading)
-                        .padding(.top, state.notchHeight - 4)
-                        .padding(.bottom, 8)
+                        .padding(.top, state.notchHeight - 2)
+                        .padding(.bottom, 14)
                         .transition(.opacity)
                 } else if let hud = state.activeHUD {
                     transientHUDView(hud, totalWidth: size.width)
@@ -61,8 +61,8 @@ struct IslandRootView: View {
         case .bluetooth(let dev):
             bluetoothCardView(dev)
                 .frame(width: 294, alignment: .leading)
-                .padding(.top, state.notchHeight - 4)
-                .padding(.bottom, 8)
+                .padding(.top, state.notchHeight - 2)
+                .padding(.bottom, 14)
 
         case .audioRoute(let name, let category):
             HStack(spacing: 10) {
@@ -83,8 +83,8 @@ struct IslandRootView: View {
                 Spacer()
             }
             .frame(width: 264, alignment: .leading)
-            .padding(.top, state.notchHeight - 6)
-            .padding(.bottom, 8)
+            .padding(.top, state.notchHeight - 4)
+            .padding(.bottom, 14)
 
         case .drive(let info):
             HStack(spacing: 10) {
@@ -112,8 +112,8 @@ struct IslandRootView: View {
                 }
             }
             .frame(width: 290, alignment: .leading)
-            .padding(.top, state.notchHeight - 6)
-            .padding(.bottom, 8)
+            .padding(.top, state.notchHeight - 4)
+            .padding(.bottom, 14)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
@@ -141,8 +141,8 @@ struct IslandRootView: View {
                     .background(Capsule().fill(Color.white))
             }
             .frame(width: 290, alignment: .leading)
-            .padding(.top, state.notchHeight - 6)
-            .padding(.bottom, 8)
+            .padding(.top, state.notchHeight - 4)
+            .padding(.bottom, 14)
             .contentShape(Rectangle())
             .onTapGesture { state.handleHUDTap() }
 
@@ -636,7 +636,7 @@ struct IslandRootView: View {
                     .help("Adjust sync offset for music video intros")
                 }
 
-                Button { state.fetchLyricsForCurrentTrack() } label: {
+                Button { state.fetchLyricsForCurrentTrack(force: true) } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.white.opacity(0.6)).frame(width: 20, height: 18)
                 }
