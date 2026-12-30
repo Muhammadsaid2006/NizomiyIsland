@@ -15,51 +15,102 @@ struct DynamicIslandShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let tr = min(topRadius, rect.width * 0.14, rect.height * 0.42)
-        let br = min(bottomRadius, (rect.width - tr * 2) * 0.5, max(0, rect.height - tr))
+        let safeW = max(2, rect.width)
+        let safeH = max(2, rect.height)
+        let tr = max(0, min(topRadius, safeW * 0.14, safeH * 0.42))
+        let br = max(0, min(bottomRadius, max(0, safeW - tr * 2) * 0.5, max(0, safeH - tr)))
+
+        let minX = rect.minX
+        let maxX = rect.minX + safeW
+        let minY = rect.minY
+        let maxY = rect.minY + safeH
 
         // Start flush against top-left screen bezel
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.move(to: CGPoint(x: minX, y: minY))
 
         // Smooth concave left ear flowing seamlessly from the MacBook lid bezel
         path.addCurve(
-            to: CGPoint(x: rect.minX + tr, y: rect.minY + tr),
-            control1: CGPoint(x: rect.minX + tr * 0.62, y: rect.minY),
-            control2: CGPoint(x: rect.minX + tr, y: rect.minY + tr * 0.38)
+            to: CGPoint(x: minX + tr, y: minY + tr),
+            control1: CGPoint(x: minX + tr * 0.62, y: minY),
+            control2: CGPoint(x: minX + tr, y: minY + tr * 0.38)
         )
 
         // Left vertical edge
-        path.addLine(to: CGPoint(x: rect.minX + tr, y: rect.maxY - br))
+        path.addLine(to: CGPoint(x: minX + tr, y: maxY - br))
 
         // Smooth bottom-left continuous corner
         path.addCurve(
-            to: CGPoint(x: rect.minX + tr + br, y: rect.maxY),
-            control1: CGPoint(x: rect.minX + tr, y: rect.maxY - br * 0.42),
-            control2: CGPoint(x: rect.minX + tr + br * 0.42, y: rect.maxY)
+            to: CGPoint(x: minX + tr + br, y: maxY),
+            control1: CGPoint(x: minX + tr, y: maxY - br * 0.42),
+            control2: CGPoint(x: minX + tr + br * 0.42, y: maxY)
         )
 
         // Bottom horizontal edge
-        path.addLine(to: CGPoint(x: rect.maxX - tr - br, y: rect.maxY))
+        path.addLine(to: CGPoint(x: maxX - tr - br, y: maxY))
 
         // Smooth bottom-right continuous corner
         path.addCurve(
-            to: CGPoint(x: rect.maxX - tr, y: rect.maxY - br),
-            control1: CGPoint(x: rect.maxX - tr - br * 0.42, y: rect.maxY),
-            control2: CGPoint(x: rect.maxX - tr, y: rect.maxY - br * 0.42)
+            to: CGPoint(x: maxX - tr, y: maxY - br),
+            control1: CGPoint(x: maxX - tr - br * 0.42, y: maxY),
+            control2: CGPoint(x: maxX - tr, y: maxY - br * 0.42)
         )
 
         // Right vertical edge
-        path.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY + tr))
+        path.addLine(to: CGPoint(x: maxX - tr, y: minY + tr))
 
         // Smooth concave right ear
         path.addCurve(
-            to: CGPoint(x: rect.maxX, y: rect.minY),
-            control1: CGPoint(x: rect.maxX - tr, y: rect.minY + tr * 0.38),
-            control2: CGPoint(x: rect.maxX - tr * 0.62, y: rect.minY)
+            to: CGPoint(x: maxX, y: minY),
+            control1: CGPoint(x: maxX - tr, y: minY + tr * 0.38),
+            control2: CGPoint(x: maxX - tr * 0.62, y: minY)
         )
 
         path.closeSubpath()
         return path
+    }
+}
+
+// iOS Dynamic Island liquid content reveal (smooth scale + gaussian blur dissolve, zero @State)
+struct LiquidContentModifier: ViewModifier {
+    let scale: CGFloat
+    let blurRadius: CGFloat
+    let opacity: Double
+    let offsetY: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale, anchor: .top)
+            .offset(y: offsetY)
+            .blur(radius: blurRadius)
+            .opacity(opacity)
+    }
+}
+
+extension AnyTransition {
+    static var liquidReveal: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: LiquidContentModifier(scale: 0.86, blurRadius: 5.5, opacity: 0.0, offsetY: -6),
+                identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
+            ),
+            removal: .modifier(
+                active: LiquidContentModifier(scale: 0.90, blurRadius: 3.5, opacity: 0.0, offsetY: -4),
+                identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
+            )
+        )
+    }
+
+    static var liquidPill: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: LiquidContentModifier(scale: 0.90, blurRadius: 3.0, opacity: 0.0, offsetY: 0),
+                identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
+            ),
+            removal: .modifier(
+                active: LiquidContentModifier(scale: 0.94, blurRadius: 2.0, opacity: 0.0, offsetY: 0),
+                identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
+            )
+        )
     }
 }
 

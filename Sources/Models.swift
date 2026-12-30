@@ -151,8 +151,16 @@ struct DownloadHUDInfo: Equatable {
     var filePath: String
 }
 
+struct TrackSneakPeek: Equatable {
+    var title: String
+    var artist: String
+    var appName: String
+    var bundleId: String
+}
+
 // Unified transient HUD event rendered smoothly in the notch when an OS/hardware action occurs
 enum TransientHUD: Equatable {
+    case trackChanged(TrackSneakPeek)
     case power(pluggedIn: Bool, percent: Int)
     case bluetooth(BluetoothDeviceAlert)
     case audioRoute(name: String, category: DeviceCategory)

@@ -9,9 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>uz.nizomiy.island</string>
     <key>CFBundleVersion</key>
-    <string>3.1.0</string>
+    <string>4.0.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.1.0</string>
+    <string>4.0.0</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>NizomiyIsland monitors Bluetooth device connections such as AirPods to display connect alerts and battery status.</string>
     <key>CFBundleExecutable</key>

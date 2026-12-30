@@ -18,7 +18,7 @@ clang -O2 -shared -fobjc-arc \
 cp "$DIR/Bridge/media_bridge.pl" "$TMP_APP/Contents/Resources/media_bridge.pl"
 chmod +x "$TMP_APP/Contents/Resources/media_bridge.pl"
 
-echo "[2/4] Compiling NizomiyIsland v3.0 Swift 6 app (arm64)..."
+echo "[2/4] Compiling NizomiyIsland v4.0 Swift 6 app (arm64)..."
 swiftc -O \
     -target arm64-apple-macosx14.0 \
     -framework AppKit \
@@ -51,6 +51,7 @@ codesign --force --deep --identifier uz.nizomiy.island --sign - "$TMP_APP"
 echo "[4/4] Installing & launching..."
 pkill -x NizomiyIsland 2>/dev/null || true
 pkill -f 'media_bridge.pl' 2>/dev/null || true
+pkill -f 'usernoted.*NotificationRecord' 2>/dev/null || true
 sleep 0.5
 rm -rf "$APP"
 mv "$TMP_APP" "$APP"

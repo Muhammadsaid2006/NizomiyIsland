@@ -1,16 +1,33 @@
 import AppKit
 import SwiftUI
 
+private struct IslandMorphKey: Equatable {
+    let width: CGFloat
+    let height: CGFloat
+    let topRadius: CGFloat
+    let bottomRadius: CGFloat
+    let isExpanded: Bool
+    let isTallCard: Bool
+}
+
 struct IslandRootView: View {
     @ObservedObject var state: IslandState
 
     var body: some View {
         let size = state.currentSize
         let tallCard = state.isShowingTallCard
-        let shape = DynamicIslandShape(
-            topRadius: state.isExpanded ? 12 : (tallCard ? 10 : 6),
-            bottomRadius: state.isExpanded ? 24 : (tallCard ? 20 : 10)
+        let topR: CGFloat = state.isExpanded ? 13 : (tallCard ? 10 : 6)
+        let bottomR: CGFloat = state.isExpanded ? 26 : (tallCard ? 21 : 10)
+        let shape = DynamicIslandShape(topRadius: topR, bottomRadius: bottomR)
+        let morphKey = IslandMorphKey(
+            width: size.width,
+            height: size.height,
+            topRadius: topR,
+            bottomRadius: bottomR,
+            isExpanded: state.isExpanded,
+            isTallCard: tallCard
         )
+        let anim = state.activeMorphAnimation
 
         ZStack(alignment: .top) {
             // Pure Apple OLED matte black shell — zero neon glow, zero colored border
@@ -18,38 +35,39 @@ struct IslandRootView: View {
                 .fill(Color.black)
                 .shadow(
                     color: Color.black.opacity(state.isExpanded ? 0.48 : (tallCard ? 0.36 : 0.0)),
-                    radius: state.isExpanded ? 20 : 12,
+                    radius: state.isExpanded ? 22 : 12,
                     x: 0,
-                    y: state.isExpanded ? 10 : 6
+                    y: state.isExpanded ? 11 : 6
                 )
 
-            // Fixed-width content layers cleanly masked inside morphing shape (zero text reflow / jump)
+            // Fixed-width content layers cleanly masked inside the liquid morphing shape
             ZStack(alignment: .top) {
                 if state.isExpanded {
                     expandedBody
                         .frame(width: IslandState.expandedWidth - 44, alignment: .top)
                         .padding(.top, state.notchHeight + 4)
                         .padding(.bottom, 22)
-                        .transition(.opacity)
+                        .transition(.liquidReveal)
                 } else if let banner = state.activeNotification {
                     notificationBannerView(banner)
                         .frame(width: 322, alignment: .leading)
                         .padding(.top, state.notchHeight - 2)
                         .padding(.bottom, 14)
-                        .transition(.opacity)
+                        .transition(.liquidReveal)
                 } else if let hud = state.activeHUD {
                     transientHUDView(hud, totalWidth: size.width)
-                        .transition(.opacity)
+                        .transition(tallCard ? .liquidReveal : .liquidPill)
                 } else {
                     compactIdleWingsView
                         .frame(width: max(state.notchWidth, size.width) - 24, height: state.notchHeight)
-                        .transition(.opacity)
+                        .transition(.liquidPill)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .top)
             .clipShape(shape)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
+        .animation(anim, value: morphKey)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -58,6 +76,14 @@ struct IslandRootView: View {
     @ViewBuilder
     private func transientHUDView(_ hud: TransientHUD, totalWidth: CGFloat) -> some View {
         switch hud {
+        case .trackChanged(let peek):
+            trackSneakPeekView(peek)
+                .frame(width: 318, alignment: .leading)
+                .padding(.top, state.notchHeight - 2)
+                .padding(.bottom, 14)
+                .contentShape(Rectangle())
+                .onTapGesture { state.handleHUDTap() }
+
         case .bluetooth(let dev):
             bluetoothCardView(dev)
                 .frame(width: 294, alignment: .leading)
@@ -216,6 +242,59 @@ struct IslandRootView: View {
         }
     }
 
+    private func trackSneakPeekView(_ peek: TrackSneakPeek) -> some View {
+        let liveArt = state.artworkFor(bundleId: peek.bundleId) ?? state.artwork
+        let liveTint = state.accentFor(bundleId: peek.bundleId)
+        let subLine: String = {
+            if !peek.artist.isEmpty && !peek.appName.isEmpty {
+                return "\(peek.artist) · \(peek.appName)"
+            }
+            return peek.artist.isEmpty ? peek.appName : peek.artist
+        }()
+
+        return HStack(spacing: 11) {
+            ZStack {
+                if let art = liveArt {
+                    Image(nsImage: art)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else if let icon = state.appIcon(for: peek.bundleId) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "music.note")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(peek.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                if !subLine.isEmpty {
+                    Text(subLine)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.60))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            AudioWaveView(active: true, tint: liveTint)
+                .padding(.trailing, 2)
+        }
+    }
+
     private func bluetoothCardView(_ dev: BluetoothDeviceAlert) -> some View {
         HStack(spacing: 11) {
             ZStack {
@@ -239,7 +318,6 @@ struct IslandRootView: View {
 
             Spacer()
 
-            // AirPods Left / Right / Case OR Single Battery Ring
             if dev.connected {
                 if let l = dev.batteryLeft, let r = dev.batteryRight {
                     HStack(spacing: 6) {
@@ -320,6 +398,14 @@ struct IslandRootView: View {
                         .foregroundColor(.white.opacity(0.9))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                }
+                if state.activePlayingCount > 1 {
+                    Text("\(state.activePlayingCount)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.white.opacity(0.88)))
                 }
                 AudioWaveView(active: true, tint: state.accentColor)
             } else if state.power.percent <= 20 && !state.power.isPluggedIn {
@@ -474,10 +560,14 @@ struct IslandRootView: View {
         }
     }
 
-    // MARK: - Music + 4-Source Lyrics Tab
+    // MARK: - Music + Multi-Player Switcher + 4-Source Lyrics Tab
 
     private var musicTabView: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
+            if state.players.count > 1 {
+                multiPlayerSwitcherBar
+            }
+
             VStack(spacing: 9) {
                 HStack(spacing: 12) {
                     ZStack {
@@ -486,6 +576,12 @@ struct IslandRootView: View {
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        } else if let appIcon = state.appIcon(for: state.track.bundleId) {
+                            Image(nsImage: appIcon)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 46, height: 46)
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         } else {
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -519,6 +615,11 @@ struct IslandRootView: View {
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundColor(.white.opacity(0.45))
                                     .lineLimit(1)
+                                if state.lockedPlayerBundleId == state.track.bundleId && state.players.count > 1 {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 8))
+                                        .foregroundColor(.white.opacity(0.45))
+                                }
                             }
                         }
                     }
@@ -548,7 +649,7 @@ struct IslandRootView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("Toggle Synced Lyrics (LRCLIB, Musixmatch, NetEase, Kugou)")
+                    .help("Toggle Synced Lyrics (LRCLIB, NetEase, Kugou, Musixmatch)")
                 }
 
                 HStack(spacing: 8) {
@@ -589,6 +690,81 @@ struct IslandRootView: View {
                 lyricsDrawerView
             }
         }
+    }
+
+    private var multiPlayerSwitcherBar: some View {
+        HStack(spacing: 5) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(state.players, id: \.bundleId) { player in
+                        let selected = (player.bundleId == state.track.bundleId)
+                        Button {
+                            state.selectPlayer(player.bundleId)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(player.isPlaying ? Color.green : (selected ? Color.black.opacity(0.35) : Color.white.opacity(0.35)))
+                                    .frame(width: 5, height: 5)
+                                if let icon = state.appIcon(for: player.bundleId) {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: 12, height: 12)
+                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                }
+                                Text(shortPlayerName(player.appName))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(selected ? .black : .white.opacity(0.82))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.11)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Control \(player.appName): \(player.title)")
+                    }
+                }
+            }
+
+            if state.lockedPlayerBundleId != nil {
+                Button {
+                    state.selectPlayer(nil)
+                } label: {
+                    Text("Auto")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.75))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .help("Automatically follow the most recently active audio app")
+            }
+
+            if state.activePlayingCount > 1 {
+                Button {
+                    state.pauseOtherPlayers()
+                } label: {
+                    Text("Solo")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                }
+                .buttonStyle(.plain)
+                .help("Pause all other playing apps and keep only \(state.track.appName)")
+            }
+        }
+        .frame(height: 22)
+    }
+
+    private func shortPlayerName(_ raw: String) -> String {
+        let s = raw.replacingOccurrences(of: "Google ", with: "")
+            .replacingOccurrences(of: "Microsoft ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? "Player" : s
     }
 
     private var lyricsDrawerView: some View {
@@ -652,12 +828,12 @@ struct IslandRootView: View {
                 case .loading:
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small).tint(.white)
-                        Text("Checking LRCLIB, Musixmatch, NetEase, Kugou...")
+                        Text("Checking LRCLIB, NetEase, Kugou, Musixmatch...")
                             .font(.system(size: 11)).foregroundColor(.white.opacity(0.65))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .notFound:
-                    Text("Lyrics not found across LRCLIB, Musixmatch, NetEase, or Kugou.")
+                    Text("Lyrics not found across LRCLIB, NetEase, Kugou, or Musixmatch.")
                         .font(.system(size: 11)).foregroundColor(.white.opacity(0.5))
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -821,25 +997,27 @@ struct IslandRootView: View {
     // MARK: - Settings Tab
 
     private var settingsTabView: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Notifications Engine")
-                        .font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white)
+                    Text("System Integration")
+                        .font(.system(size: 11, weight: .semibold)).foregroundColor(.white)
                     Text(state.notifAXTrusted
-                         ? "Full Mode · App Alerts + Message Preview Active"
-                         : (state.notifLogStreamActive ? "Active · Grant Accessibility for Full Message Text" : "Starting stream..."))
-                        .font(.system(size: 9.5))
-                        .foregroundColor(state.notifLogStreamActive ? .green : .orange)
+                         ? (state.osdTapActive
+                            ? "Full Mode · Native OSD Replaced + Message Preview"
+                            : "Full Mode · Message Preview Active")
+                         : "Grant Accessibility for OSD Replacement & Full Messages")
+                        .font(.system(size: 9.2))
+                        .foregroundColor(state.notifAXTrusted ? .green : .orange)
                         .lineLimit(1)
                 }
                 Spacer()
                 if !state.notifAXTrusted {
-                    Button("Preview Text") {
+                    Button("Grant") {
                         state.requestNotificationPermission()
                     }
                     .font(.system(size: 10, weight: .semibold)).foregroundColor(.black)
-                    .padding(.horizontal, 8).padding(.vertical, 3.5)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
                     .background(Capsule().fill(Color.white))
                     .buttonStyle(.plain)
                 }
@@ -847,9 +1025,32 @@ struct IslandRootView: View {
 
             Divider().background(Color.white.opacity(0.12))
 
+            HStack(spacing: 6) {
+                Text("Replace macOS Volume & Brightness HUD")
+                    .font(.system(size: 10.2, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+                if state.osdTapActive && state.replaceNativeOSD {
+                    Text("ON")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 4.5).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.green.opacity(0.18)))
+                }
+                Spacer()
+                Toggle("", isOn: $state.replaceNativeOSD).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+
             HStack {
-                Text("Hardware & Action HUDs (AirPods, Volume, Brightness)")
-                    .font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                Text("Auto Pop-Up on Song Change")
+                    .font(.system(size: 10.2, weight: .medium)).foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+                Spacer()
+                Toggle("", isOn: $state.enableSongChangeToast).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+
+            HStack {
+                Text("Hardware & Action HUDs (AirPods, Drives, Caps)")
+                    .font(.system(size: 10.2, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 Spacer()
                 Toggle("", isOn: $state.enableSystemHUDs).labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -857,26 +1058,31 @@ struct IslandRootView: View {
 
             HStack {
                 Text("Compact Live Lyrics in Closed Notch")
-                    .font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .font(.system(size: 10.2, weight: .medium)).foregroundColor(.white.opacity(0.92))
                     .lineLimit(1)
                 Spacer()
                 Toggle("", isOn: $state.compactLyricsTicker).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
 
-            HStack(spacing: 6) {
-                testPill("Real Alert") {
+            HStack(spacing: 5) {
+                testPill("Alert") {
                     state.isPinnedOpen = false; state.setExpanded(false)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerRealSystemNotification() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerRealSystemNotification() }
+                }
+                testPill("Song") {
+                    state.isPinnedOpen = false; state.setExpanded(false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerSongChangeDemo() }
                 }
                 testPill("AirPods") {
                     state.isPinnedOpen = false; state.setExpanded(false)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerAirPodsDemo() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerAirPodsDemo() }
                 }
                 testPill("Charge") {
                     state.isPinnedOpen = false; state.setExpanded(false)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { state.triggerPowerDemo() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { state.triggerPowerDemo() }
                 }
             }
+            .padding(.top, 2)
         }
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -885,10 +1091,10 @@ struct IslandRootView: View {
 
     private func testPill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: 10, weight: .medium))
             .foregroundColor(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4.5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.12)))
             .buttonStyle(.plain)
     }

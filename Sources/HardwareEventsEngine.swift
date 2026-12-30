@@ -8,15 +8,512 @@ import IOBluetooth
 import IOKit.ps
 
 // UNIFIED HARDWARE & OS ACTION ENGINE (Event-Driven, ~0% Idle CPU)
-// Monitors:
+// Monitors & Controls:
 //  1. Power / Charging (0ms IOKit interrupt)
 //  2. AirPods & Bluetooth Devices (IOBluetooth connect/disconnect + live Left/Right/Case battery %)
-//  3. Audio Output Route Switches + Volume / Mute (CoreAudio property listeners)
-//  4. Display Brightness (DisplayServicesRegisterForBrightnessChangeNotifications)
-//  5. External Drive / USB Mount & Eject (NSWorkspace notifications)
-//  6. Caps Lock state (NSEvent .flagsChanged)
-//  7. ~/Downloads file completion watcher (DispatchSource file system monitor)
-//  8. On-Demand CPU / Memory / Disk / Uptime sampler (runs ONLY while expanded)
+//  3. Native Volume / Mute / Brightness OSD Replacement (CGEventTap NX_SYSDEFINED -> CoreAudio + DisplayServices)
+//  4. Audio Output Route Switches + External Volume/Mute changes (CoreAudio property listeners)
+//  5. Display Brightness (DisplayServices callbacks + low-overhead delta watcher for Control Center / fallback)
+//  6. External Drive / USB Mount & Eject (NSWorkspace notifications)
+//  7. Caps Lock state (NSEvent .flagsChanged)
+//  8. ~/Downloads file completion watcher (DispatchSource file system monitor)
+//  9. On-Demand CPU / Memory / Disk / Uptime sampler (runs ONLY while expanded)
+
+// MARK: - Native Volume & Brightness OSD Interceptor (Swift 6 Sendable Helper)
+
+private final class MediaKeyOSDInterceptor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var retryTimer: DispatchSourceTimer?
+
+    private var _enabled: Bool = true
+    private var _tapActive: Bool = false
+    private var _lastTapVolumeTime: CFAbsoluteTime = 0
+    private var _lastTapBrightnessTime: CFAbsoluteTime = 0
+    private var _preMuteVolume: Float = 0.5
+    private var _swallowedKeyCodes: Set<Int> = []
+
+    private var dsHandle: UnsafeMutableRawPointer?
+    private var volumeClickSound: NSSound?
+
+    var onVolumeApplied: (@Sendable (Double, Bool, String) -> Void)?
+    var onBrightnessApplied: (@Sendable (Double) -> Void)?
+    var onTapStatusChanged: (@Sendable (Bool) -> Void)?
+
+    // NX_KEYTYPE_* constants from IOKit/hidsystem/ev_keymap.h
+    private static let nxKeySoundUp: Int = 0
+    private static let nxKeySoundDown: Int = 1
+    private static let nxKeyBrightnessUp: Int = 2
+    private static let nxKeyBrightnessDown: Int = 3
+    private static let nxKeyMute: Int = 7
+
+    init(dsHandle: UnsafeMutableRawPointer?) {
+        self.dsHandle = dsHandle
+        let soundPath = "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff"
+        if FileManager.default.fileExists(atPath: soundPath) {
+            self.volumeClickSound = NSSound(contentsOfFile: soundPath, byReference: true)
+        }
+    }
+
+    var isEnabled: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _enabled }
+        set {
+            lock.lock()
+            _enabled = newValue
+            let tap = eventTap
+            lock.unlock()
+
+            if newValue {
+                if tap == nil {
+                    attemptInstallTap()
+                } else {
+                    CGEvent.tapEnable(tap: tap!, enable: true)
+                    updateTapStatus(true)
+                }
+            } else {
+                if let tap = tap {
+                    CGEvent.tapEnable(tap: tap, enable: false)
+                }
+                updateTapStatus(false)
+            }
+        }
+    }
+
+    var isTapActive: Bool {
+        lock.lock(); defer { lock.unlock() }; return _tapActive
+    }
+
+    var recentlyAdjustedVolume: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (CFAbsoluteTimeGetCurrent() - _lastTapVolumeTime) < 0.45
+    }
+
+    var recentlyAdjustedBrightness: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (CFAbsoluteTimeGetCurrent() - _lastTapBrightnessTime) < 0.55
+    }
+
+    func start(enabled: Bool) {
+        lock.lock()
+        _enabled = enabled
+        lock.unlock()
+
+        if enabled {
+            attemptInstallTap()
+        }
+
+        // Auto-activate tap as soon as user grants Accessibility without requiring app restart
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now() + 2.5, repeating: 3.0, leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let needTap = self._enabled && self.eventTap == nil
+            let existingTap = self.eventTap
+            let currentlyEnabled = self._enabled
+            self.lock.unlock()
+
+            if needTap {
+                self.attemptInstallTap()
+            } else if let tap = existingTap, currentlyEnabled, !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                self.updateTapStatus(CGEvent.tapIsEnabled(tap: tap))
+            }
+        }
+        retryTimer = timer
+        timer.resume()
+    }
+
+    func stop() {
+        retryTimer?.cancel()
+        retryTimer = nil
+        teardownTap()
+    }
+
+    private func teardownTap() {
+        lock.lock()
+        let tap = eventTap
+        let src = runLoopSource
+        eventTap = nil
+        runLoopSource = nil
+        _tapActive = false
+        lock.unlock()
+
+        if let tap = tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let src = src {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+        }
+    }
+
+    private func updateTapStatus(_ active: Bool) {
+        lock.lock()
+        let changed = (_tapActive != active)
+        _tapActive = active
+        lock.unlock()
+        if changed {
+            onTapStatusChanged?(active)
+        }
+    }
+
+    private func attemptInstallTap() {
+        guard AXIsProcessTrusted() else {
+            updateTapStatus(false)
+            return
+        }
+        lock.lock()
+        if eventTap != nil {
+            let active = CGEvent.tapIsEnabled(tap: eventTap!)
+            lock.unlock()
+            updateTapStatus(active)
+            return
+        }
+        lock.unlock()
+
+        // NX_SYSDEFINED = rawValue 14 (media / volume / brightness special keys)
+        let mask: CGEventMask = (1 << 14)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
+                guard let userInfo = userInfo else {
+                    return Unmanaged.passUnretained(event)
+                }
+                let interceptor = Unmanaged<MediaKeyOSDInterceptor>.fromOpaque(userInfo).takeUnretainedValue()
+                return interceptor.handleEvent(type: type, event: event)
+            },
+            userInfo: refcon
+        ) else {
+            updateTapStatus(false)
+            return
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+
+        lock.lock()
+        self.eventTap = tap
+        self.runLoopSource = source
+        lock.unlock()
+
+        updateTapStatus(true)
+    }
+
+    private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock()
+            let tap = eventTap
+            let enabled = _enabled
+            lock.unlock()
+            if let tap = tap, enabled {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard type.rawValue == 14 else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        lock.lock()
+        let enabled = _enabled
+        lock.unlock()
+        guard enabled else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard let nsEvent = NSEvent(cgEvent: event),
+              nsEvent.type == .systemDefined,
+              nsEvent.subtype.rawValue == 8 else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let data1 = nsEvent.data1
+        let keyCode = Int((data1 & 0xFFFF0000) >> 16)
+        let keyFlags = data1 & 0x0000FFFF
+        let keyState = (keyFlags & 0xFF00) >> 8
+        let isKeyDown = (keyState == 0x0A)
+        let isKeyUp = (keyState == 0x0B)
+
+        guard keyCode == Self.nxKeySoundUp ||
+              keyCode == Self.nxKeySoundDown ||
+              keyCode == Self.nxKeyMute ||
+              keyCode == Self.nxKeyBrightnessUp ||
+              keyCode == Self.nxKeyBrightnessDown else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        // Consume matching keyUp for keys we handled on keyDown
+        if isKeyUp {
+            lock.lock()
+            let wasSwallowed = _swallowedKeyCodes.remove(keyCode) != nil
+            lock.unlock()
+            return wasSwallowed ? nil : Unmanaged.passUnretained(event)
+        }
+
+        guard isKeyDown else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let mods = nsEvent.modifierFlags
+        // If user presses Option + Volume/Brightness (macOS shortcut to open Sound/Display settings), let macOS handle it!
+        let optionOnly = mods.contains(.option) && !mods.contains(.shift)
+        if optionOnly {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let fineStep = mods.contains(.option) && mods.contains(.shift)
+        let step: Float = fineStep ? (1.0 / 64.0) : (1.0 / 16.0)
+
+        var handled = false
+        switch keyCode {
+        case Self.nxKeySoundUp:
+            handled = adjustVolume(delta: step)
+        case Self.nxKeySoundDown:
+            handled = adjustVolume(delta: -step)
+        case Self.nxKeyMute:
+            handled = toggleMute()
+        case Self.nxKeyBrightnessUp:
+            handled = adjustBrightness(delta: step)
+        case Self.nxKeyBrightnessDown:
+            handled = adjustBrightness(delta: -step)
+        default:
+            break
+        }
+
+        if handled {
+            lock.lock()
+            _swallowedKeyCodes.insert(keyCode)
+            lock.unlock()
+            return nil // Consume event so macOS native OSD does NOT appear
+        }
+
+        return Unmanaged.passUnretained(event)
+    }
+
+    // MARK: - CoreAudio Hardware Volume / Mute Setters
+
+    private func defaultOutputDevice() -> AudioDeviceID {
+        var dev = AudioDeviceID(0)
+        var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev) == noErr else {
+            return 0
+        }
+        return dev
+    }
+
+    private func deviceName(_ dev: AudioDeviceID) -> String {
+        var unmanaged: Unmanaged<CFString>?
+        var sz = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let res = withUnsafeMutablePointer(to: &unmanaged) { ptr in
+            AudioObjectGetPropertyData(dev, &addr, 0, nil, &sz, ptr)
+        }
+        guard res == noErr, let cf = unmanaged?.takeRetainedValue() else { return "Audio Output" }
+        return cf as String
+    }
+
+    private func readDeviceVolume(_ dev: AudioDeviceID) -> Float? {
+        var vol: Float = 0
+        var sz = UInt32(MemoryLayout<Float>.size)
+        var vaddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(dev, &vaddr, 0, nil, &sz, &vol) == noErr {
+            return min(1, max(0, vol))
+        }
+        // Fallback: channel 1 scalar
+        var caddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: 1
+        )
+        if AudioObjectGetPropertyData(dev, &caddr, 0, nil, &sz, &vol) == noErr {
+            return min(1, max(0, vol))
+        }
+        return nil
+    }
+
+    private func writeDeviceVolume(_ dev: AudioDeviceID, volume: Float) -> Bool {
+        var clamped = min(1.0, max(0.0, volume))
+        let sz = UInt32(MemoryLayout<Float>.size)
+
+        var vaddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(dev, &vaddr),
+           AudioObjectIsPropertySettable(dev, &vaddr, &settable) == noErr,
+           settable.boolValue {
+            return AudioObjectSetPropertyData(dev, &vaddr, 0, nil, sz, &clamped) == noErr
+        }
+
+        // Fallback: stereo channels 1 & 2
+        var ok = false
+        for ch: UInt32 in [1, 2] {
+            var caddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioObjectPropertyScopeOutput,
+                mElement: ch
+            )
+            var chSettable: DarwinBoolean = false
+            if AudioObjectHasProperty(dev, &caddr),
+               AudioObjectIsPropertySettable(dev, &caddr, &chSettable) == noErr,
+               chSettable.boolValue {
+                if AudioObjectSetPropertyData(dev, &caddr, 0, nil, sz, &clamped) == noErr {
+                    ok = true
+                }
+            }
+        }
+        return ok
+    }
+
+    private func readDeviceMute(_ dev: AudioDeviceID) -> Bool {
+        var muted: UInt32 = 0
+        var sz = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(dev, &addr, 0, nil, &sz, &muted)
+        return muted != 0
+    }
+
+    private func writeDeviceMute(_ dev: AudioDeviceID, muted: Bool) -> Bool {
+        var val: UInt32 = muted ? 1 : 0
+        let sz = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(dev, &addr),
+              AudioObjectIsPropertySettable(dev, &addr, &settable) == noErr,
+              settable.boolValue else { return false }
+        return AudioObjectSetPropertyData(dev, &addr, 0, nil, sz, &val) == noErr
+    }
+
+    private func playVolumeFeedbackIfEnabled() {
+        let domain = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
+        let enabled = (domain?["com.apple.sound.beep.feedback"] as? Int) == 1
+        guard enabled, let snd = volumeClickSound else { return }
+        snd.stop()
+        snd.play()
+    }
+
+    private func adjustVolume(delta: Float) -> Bool {
+        let dev = defaultOutputDevice()
+        guard dev != 0, let curVol = readDeviceVolume(dev) else { return false }
+
+        let curMuted = readDeviceMute(dev)
+        let nextVol = min(1.0, max(0.0, curVol + delta))
+
+        lock.lock()
+        _lastTapVolumeTime = CFAbsoluteTimeGetCurrent()
+        lock.unlock()
+
+        guard writeDeviceVolume(dev, volume: nextVol) else { return false }
+
+        var finalMuted = curMuted
+        if nextVol <= 0.001 {
+            if writeDeviceMute(dev, muted: true) { finalMuted = true }
+        } else if curMuted {
+            if writeDeviceMute(dev, muted: false) { finalMuted = false }
+        }
+
+        if !finalMuted {
+            playVolumeFeedbackIfEnabled()
+        }
+
+        let name = deviceName(dev)
+        onVolumeApplied?(Double(nextVol), finalMuted, name)
+        return true
+    }
+
+    private func toggleMute() -> Bool {
+        let dev = defaultOutputDevice()
+        guard dev != 0 else { return false }
+        let curVol = readDeviceVolume(dev) ?? 0.5
+        let curMuted = readDeviceMute(dev)
+        let nextMuted = !curMuted
+
+        lock.lock()
+        _lastTapVolumeTime = CFAbsoluteTimeGetCurrent()
+        lock.unlock()
+
+        if writeDeviceMute(dev, muted: nextMuted) {
+            let effectiveVol = readDeviceVolume(dev) ?? curVol
+            onVolumeApplied?(Double(effectiveVol), nextMuted, deviceName(dev))
+            return true
+        }
+
+        // Fallback for devices without hardware mute flag: toggle volume to 0 / restore
+        if curVol > 0.01 {
+            lock.lock(); _preMuteVolume = curVol; lock.unlock()
+            guard writeDeviceVolume(dev, volume: 0) else { return false }
+            onVolumeApplied?(0, true, deviceName(dev))
+            return true
+        } else {
+            lock.lock(); let restore = max(0.15, _preMuteVolume); lock.unlock()
+            guard writeDeviceVolume(dev, volume: restore) else { return false }
+            onVolumeApplied?(Double(restore), false, deviceName(dev))
+            return true
+        }
+    }
+
+    // MARK: - DisplayServices Hardware Brightness Setter
+
+    private func adjustBrightness(delta: Float) -> Bool {
+        guard let h = dsHandle,
+              let getSym = dlsym(h, "DisplayServicesGetBrightness"),
+              let setSym = dlsym(h, "DisplayServicesSetBrightness") else { return false }
+
+        typealias GetFn = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
+        typealias SetFn = @convention(c) (UInt32, Float) -> Int32
+        let getFn = unsafeBitCast(getSym, to: GetFn.self)
+        let setFn = unsafeBitCast(setSym, to: SetFn.self)
+
+        let displayID = CGMainDisplayID()
+        var cur: Float = -1
+        guard getFn(displayID, &cur) == 0, cur >= 0 else { return false }
+
+        let next = min(1.0, max(0.0, cur + delta))
+
+        lock.lock()
+        _lastTapBrightnessTime = CFAbsoluteTimeGetCurrent()
+        lock.unlock()
+
+        guard setFn(displayID, next) == 0 else { return false }
+
+        onBrightnessApplied?(Double(next))
+        return true
+    }
+}
+
+// MARK: - Main Hardware Events Engine
 
 @MainActor
 final class HardwareEventsEngine: NSObject {
@@ -29,6 +526,7 @@ final class HardwareEventsEngine: NSObject {
     var onCapsLockChanged: ((Bool) -> Void)?
     var onDriveEvent: ((DriveHUDInfo) -> Void)?
     var onDownloadFinished: ((DownloadHUDInfo) -> Void)?
+    var onOSDTapStatusChanged: ((Bool) -> Void)?
 
     // Power
     private var powerRunLoopSource: CFRunLoopSource?
@@ -47,9 +545,14 @@ final class HardwareEventsEngine: NSObject {
     private var volumeBlock: AudioObjectPropertyListenerBlock?
     private var muteBlock: AudioObjectPropertyListenerBlock?
 
-    // Brightness (DisplayServices private framework)
+    // Brightness (DisplayServices + ultra-light fallback delta poll)
     private var dsHandle: UnsafeMutableRawPointer?
     private var lastBrightness: Double = -1
+    private var brightnessFallbackTimer: Timer?
+
+    // Native OSD Interceptor
+    private var osdInterceptor: MediaKeyOSDInterceptor?
+    private var replaceNativeOSDEnabled: Bool = true
 
     // Caps Lock
     private var flagsGlobalMonitor: Any?
@@ -64,17 +567,36 @@ final class HardwareEventsEngine: NSObject {
     // System Sampler
     private let sampler = SystemSampler()
 
-    func start() {
+    func start(replaceNativeOSD: Bool) {
+        self.replaceNativeOSDEnabled = replaceNativeOSD
+        dsHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_NOW)
+
         startPowerMonitor()
         startBluetoothMonitor()
         startAudioMonitors()
         startBrightnessMonitor()
+        startOSDInterceptor()
         startDriveMonitors()
         startCapsLockMonitor()
         startDownloadsWatcher()
     }
 
+    func setReplaceNativeOSD(_ enabled: Bool) {
+        replaceNativeOSDEnabled = enabled
+        osdInterceptor?.isEnabled = enabled
+    }
+
+    var isOSDTapActive: Bool {
+        osdInterceptor?.isTapActive ?? false
+    }
+
     func stop() {
+        osdInterceptor?.stop()
+        osdInterceptor = nil
+
+        brightnessFallbackTimer?.invalidate()
+        brightnessFallbackTimer = nil
+
         if let src = powerRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
             powerRunLoopSource = nil
@@ -107,6 +629,35 @@ final class HardwareEventsEngine: NSObject {
 
     func sampleSystemStats() -> SystemStats {
         sampler.sample()
+    }
+
+    // MARK: - 0. Native Volume / Brightness OSD Replacement
+
+    private func startOSDInterceptor() {
+        let interceptor = MediaKeyOSDInterceptor(dsHandle: dsHandle)
+        interceptor.onVolumeApplied = { [weak self] level, muted, devName in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.lastVolume = level
+                self.lastMuted = muted
+                self.onVolumeChanged?(VolumeHUDInfo(level: level, isMuted: muted, deviceName: devName))
+            }
+        }
+        interceptor.onBrightnessApplied = { [weak self] level in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.lastBrightness = level
+                self.onBrightnessChanged?(BrightnessHUDInfo(level: level))
+            }
+        }
+        interceptor.onTapStatusChanged = { [weak self] active in
+            Task { @MainActor in
+                self?.onOSDTapStatusChanged?(active)
+            }
+        }
+        self.osdInterceptor = interceptor
+        interceptor.start(enabled: replaceNativeOSDEnabled)
+        onOSDTapStatusChanged?(interceptor.isTapActive)
     }
 
     // MARK: - 1. Power / 0ms Charging Monitor (IOKit)
@@ -156,7 +707,6 @@ final class HardwareEventsEngine: NSObject {
             forConnectNotifications: self,
             selector: #selector(handleBluetoothConnected(_:device:))
         )
-        // Also watch disconnects for any currently connected paired devices
         if let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] {
             for dev in paired where dev.isConnected() {
                 registerDisconnect(for: dev)
@@ -179,7 +729,6 @@ final class HardwareEventsEngine: NSObject {
         let cod = device.classOfDevice
         let category = inferDeviceCategory(name: name, cod: cod)
 
-        // Emit immediate connect alert, then enrich with AirPods Left/Right/Case battery % asynchronously
         let immediate = BluetoothDeviceAlert(name: name, address: addr, category: category, connected: true)
         onBluetoothEvent?(immediate)
 
@@ -256,7 +805,7 @@ final class HardwareEventsEngine: NSObject {
         return Int(digits)
     }
 
-    // MARK: - 3. CoreAudio Output Route + Volume / Mute HUD
+    // MARK: - 3. CoreAudio Output Route + External Volume / Mute HUD
 
     private func startAudioMonitors() {
         refreshOutputDevice(notifyRouteChange: false)
@@ -335,7 +884,7 @@ final class HardwareEventsEngine: NSObject {
             mElement: kAudioObjectPropertyElementMain
         )
         let vblk: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in self?.emitVolumeUpdate() }
+            Task { @MainActor in self?.emitExternalVolumeUpdate() }
         }
         volumeBlock = vblk
         AudioObjectAddPropertyListenerBlock(dev, &vaddr, DispatchQueue.main, vblk)
@@ -346,14 +895,16 @@ final class HardwareEventsEngine: NSObject {
             mElement: kAudioObjectPropertyElementMain
         )
         let mblk: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in self?.emitVolumeUpdate() }
+            Task { @MainActor in self?.emitExternalVolumeUpdate() }
         }
         muteBlock = mblk
         AudioObjectAddPropertyListenerBlock(dev, &maddr, DispatchQueue.main, mblk)
     }
 
-    private func emitVolumeUpdate() {
+    private func emitExternalVolumeUpdate() {
         guard currentOutputDeviceID != 0 else { return }
+        // Avoid double-triggering right after our own CGEventTap hardware adjustment
+        if osdInterceptor?.recentlyAdjustedVolume == true { return }
         let (vol, muted) = readVolumeAndMute(currentOutputDeviceID)
         if abs(vol - lastVolume) > 0.005 || muted != lastMuted {
             lastVolume = vol
@@ -400,10 +951,9 @@ final class HardwareEventsEngine: NSObject {
         return (Double(min(1, max(0, vol))), muted != 0)
     }
 
-    // MARK: - 4. Display Brightness HUD (Event-Driven via DisplayServices)
+    // MARK: - 4. Display Brightness HUD (DisplayServices Callback + Delta Watcher)
 
     private func startBrightnessMonitor() {
-        dsHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_NOW)
         guard let h = dsHandle else { return }
 
         lastBrightness = readBrightness()
@@ -417,13 +967,31 @@ final class HardwareEventsEngine: NSObject {
                 guard let ptr = ptr else { return }
                 let eng = Unmanaged<HardwareEventsEngine>.fromOpaque(ptr).takeUnretainedValue()
                 Task { @MainActor in
-                    let b = eng.readBrightness()
-                    if b >= 0 && abs(b - eng.lastBrightness) > 0.005 {
-                        eng.lastBrightness = b
-                        eng.onBrightnessChanged?(BrightnessHUDInfo(level: b))
-                    }
+                    eng.checkBrightnessDelta(minStep: 0.015)
                 }
             }
+        }
+
+        // Ultra-lightweight 0.35s brightness watcher guarantees Control Center slider & fallback keys
+        // always trigger the Brightness HUD (threshold 0.025 ignores tiny auto-brightness ambient drifts)
+        brightnessFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkBrightnessDelta(minStep: 0.025)
+            }
+        }
+    }
+
+    private func checkBrightnessDelta(minStep: Double) {
+        if osdInterceptor?.recentlyAdjustedBrightness == true { return }
+        let b = readBrightness()
+        guard b >= 0 else { return }
+        if lastBrightness < 0 {
+            lastBrightness = b
+            return
+        }
+        if abs(b - lastBrightness) >= minStep {
+            lastBrightness = b
+            onBrightnessChanged?(BrightnessHUDInfo(level: b))
         }
     }
 

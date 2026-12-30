@@ -37,8 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var collapseWorkItem: DispatchWorkItem?
     private var lastEvalTime: CFAbsoluteTime = 0
 
-    private let panelWidth: CGFloat = 520
-    private let panelHeight: CGFloat = 400
+    private let panelWidth: CGFloat = 560
+    private let panelHeight: CGFloat = 490
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Toggle Synced Lyrics", action: #selector(toggleLyrics), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Send Real macOS Notification", action: #selector(sendRealNotif), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Preview Song Change Toast", action: #selector(testSongToast), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preview AirPods Connect", action: #selector(testAirPods), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Test Charging Flash", action: #selector(testCharging), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
@@ -248,6 +249,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func sendRealNotif() {
         state.isPinnedOpen = false; state.setExpanded(false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.state.triggerRealSystemNotification() }
+    }
+
+    @objc private func testSongToast() {
+        state.isPinnedOpen = false; state.setExpanded(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { self.state.triggerSongChangeDemo() }
     }
 
     @objc private func testAirPods() {

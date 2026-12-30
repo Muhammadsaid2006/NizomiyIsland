@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <stdio.h>
 #import <string.h>
@@ -7,7 +8,20 @@ typedef void (*MRRegisterFn)(dispatch_queue_t);
 typedef void (*MRGetInfoFn)(dispatch_queue_t, void (^)(NSDictionary *));
 typedef void (*MRGetPlayingFn)(dispatch_queue_t, void (^)(Boolean));
 typedef void (*MRGetClientFn)(dispatch_queue_t, void (^)(id));
+typedef void (*MRGetClientsFn)(dispatch_queue_t, void (^)(NSArray *));
+typedef id   (*MRGetLocalOriginFn)(void);
+typedef CFStringRef (*MRClientGetBidFn)(id);
+typedef CFStringRef (*MRClientGetNameFn)(id);
+typedef int  (*MRClientGetPidFn)(id);
+typedef id   (*MRQueueReqCreateFn)(int, int);
+typedef void (*MRQueueReqSetBoolFn)(id, BOOL);
+typedef void (*MRQueueReqSetDoubleFn)(id, double);
+typedef void (*MRQueueAsyncFn)(id, id, dispatch_queue_t, void (^)(id, CFErrorRef));
+typedef id   (*MRQueueGetItemFn)(id, int);
+typedef NSDictionary *(*MRItemCopyInfoFn)(id);
+typedef void (*MRGetStateForPlayerFn)(id, dispatch_queue_t, void (^)(uint32_t));
 typedef Boolean (*MRSendCommandFn)(uint32_t, CFDictionaryRef);
+typedef Boolean (*MRSendCommandToPlayerFn)(uint32_t, CFDictionaryRef, id, uint32_t);
 typedef void (*MRSetElapsedFn)(double);
 
 static void *gHandle = NULL;
@@ -15,154 +29,293 @@ static MRRegisterFn fnRegister = NULL;
 static MRGetInfoFn fnGetInfo = NULL;
 static MRGetPlayingFn fnGetPlaying = NULL;
 static MRGetClientFn fnGetClient = NULL;
+static MRGetClientsFn fnGetClients = NULL;
+static MRGetLocalOriginFn fnGetLocalOrigin = NULL;
+static MRClientGetBidFn fnClientGetBid = NULL;
+static MRClientGetNameFn fnClientGetName = NULL;
+static MRClientGetPidFn fnClientGetPid = NULL;
+static MRQueueReqCreateFn fnReqCreate = NULL;
+static MRQueueReqSetBoolFn fnReqSetMeta = NULL;
+static MRQueueReqSetDoubleFn fnReqSetArtW = NULL;
+static MRQueueReqSetDoubleFn fnReqSetArtH = NULL;
+static MRQueueAsyncFn fnQueueAsync = NULL;
+static MRQueueGetItemFn fnQueueGetItem = NULL;
+static MRItemCopyInfoFn fnItemCopyInfo = NULL;
+static MRGetStateForPlayerFn fnGetStateForPlayer = NULL;
 static MRSendCommandFn fnSendCommand = NULL;
+static MRSendCommandToPlayerFn fnSendCommandToPlayer = NULL;
 static MRSetElapsedFn fnSetElapsed = NULL;
 
 static dispatch_queue_t gWorkQueue = NULL;
 static dispatch_queue_t gEmitQueue = NULL;
-static BOOL gIsPlaying = NO;
-static NSString *gBundleId = @"";
-static NSString *gAppName = @"";
-static NSString *gLastArtworkHash = @"";
-static NSString *gLastArtworkBase64 = @"";
+static NSMutableDictionary<NSString *, NSString *> *gArtworkHashByBundle = nil;
+static NSMutableDictionary<NSString *, id> *gPlayerPathByBundle = nil;
 
-static NSString *shaLikeHash(NSData *data) {
+static NSString *fnvHash(NSData *data) {
     if (!data || data.length == 0) return @"";
     const uint8_t *bytes = (const uint8_t *)data.bytes;
     uint64_t h = 1469598103934665603ULL;
     NSUInteger step = data.length > 4096 ? (data.length / 2048) : 1;
     for (NSUInteger i = 0; i < data.length; i += step) {
         h ^= bytes[i];
-        h *= 1099511628211ULL;
+        h *= 1099598103934665603ULL;
     }
     return [NSString stringWithFormat:@"%lu-%llx", (unsigned long)data.length, h];
 }
 
-static void fetchClientInfo(void (^completion)(void)) {
-    if (!fnGetClient) {
-        if (completion) completion();
-        return;
-    }
-    fnGetClient(gWorkQueue, ^(id client) {
-        NSString *bid = @"";
-        NSString *name = @"";
-        if (client) {
-            SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
-            SEL nameSel = NSSelectorFromString(@"displayName");
-            if ([client respondsToSelector:bidSel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                id v = [client performSelector:bidSel];
-                if ([v isKindOfClass:[NSString class]]) bid = v;
-#pragma clang diagnostic pop
-            }
-            if ([client respondsToSelector:nameSel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                id v = [client performSelector:nameSel];
-                if ([v isKindOfClass:[NSString class]]) name = v;
-#pragma clang diagnostic pop
-            }
+static NSMutableDictionary *buildPlayerDict(
+    NSString *bundleId,
+    NSString *appName,
+    NSDictionary *info,
+    BOOL isPlaying
+) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    NSString *title  = [info[@"kMRMediaRemoteNowPlayingInfoTitle"] isKindOfClass:[NSString class]] ? info[@"kMRMediaRemoteNowPlayingInfoTitle"] : @"";
+    NSString *artist = [info[@"kMRMediaRemoteNowPlayingInfoArtist"] isKindOfClass:[NSString class]] ? info[@"kMRMediaRemoteNowPlayingInfoArtist"] : @"";
+    NSString *album  = [info[@"kMRMediaRemoteNowPlayingInfoAlbum"] isKindOfClass:[NSString class]] ? info[@"kMRMediaRemoteNowPlayingInfoAlbum"] : @"";
+
+    NSNumber *duration = [info[@"kMRMediaRemoteNowPlayingInfoDuration"] isKindOfClass:[NSNumber class]] ? info[@"kMRMediaRemoteNowPlayingInfoDuration"] : @(0);
+    NSNumber *elapsed  = [info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] isKindOfClass:[NSNumber class]] ? info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] : @(0);
+    NSNumber *rate     = [info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] isKindOfClass:[NSNumber class]] ? info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] : @(isPlaying ? 1.0 : 0.0);
+
+    NSDate *tsDate = [info[@"kMRMediaRemoteNowPlayingInfoTimestamp"] isKindOfClass:[NSDate class]] ? info[@"kMRMediaRemoteNowPlayingInfoTimestamp"] : [NSDate date];
+    double tsEpoch = [tsDate timeIntervalSince1970];
+
+    NSData *artData = [info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] isKindOfClass:[NSData class]] ? info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] : nil;
+    NSString *artHash = fnvHash(artData);
+
+    NSString *bidKey = bundleId.length > 0 ? bundleId : @"default";
+    d[@"bundleId"] = bundleId ?: @"";
+    d[@"appName"] = appName ?: @"";
+    d[@"title"] = title;
+    d[@"artist"] = artist;
+    d[@"album"] = album;
+    d[@"duration"] = duration;
+    d[@"elapsedTime"] = elapsed;
+    d[@"playbackRate"] = rate;
+    d[@"timestamp"] = @(tsEpoch);
+    d[@"isPlaying"] = @(isPlaying || ([rate doubleValue] > 0.01));
+    d[@"artworkHash"] = artHash;
+
+    if (artData && artData.length > 0 && artData.length < 3 * 1024 * 1024) {
+        NSString *prevHash = gArtworkHashByBundle[bidKey];
+        if (![artHash isEqualToString:prevHash]) {
+            gArtworkHashByBundle[bidKey] = artHash;
+            d[@"artworkBase64"] = [artData base64EncodedStringWithOptions:0];
         }
-        gBundleId = bid ?: @"";
-        gAppName = name ?: @"";
-        if (completion) completion();
-    });
+    } else if (artHash.length == 0 && gArtworkHashByBundle[bidKey].length > 0) {
+        [gArtworkHashByBundle removeObjectForKey:bidKey];
+        d[@"artworkCleared"] = @(YES);
+    }
+
+    return d;
 }
 
-static void emitSnapshot(void) {
+static void emitAllPlayers(void) {
     if (!fnGetInfo || !fnGetPlaying) return;
-    fnGetPlaying(gWorkQueue, ^(Boolean playing) {
-        gIsPlaying = playing ? YES : NO;
-        fetchClientInfo(^{
-            fnGetInfo(gWorkQueue, ^(NSDictionary *info) {
-                dispatch_async(gEmitQueue, ^{
-                    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-                    NSString *title = [info[@"kMRMediaRemoteNowPlayingInfoTitle"] isKindOfClass:[NSString class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoTitle"] : @"";
-                    NSString *artist = [info[@"kMRMediaRemoteNowPlayingInfoArtist"] isKindOfClass:[NSString class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoArtist"] : @"";
-                    NSString *album = [info[@"kMRMediaRemoteNowPlayingInfoAlbum"] isKindOfClass:[NSString class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoAlbum"] : @"";
 
-                    NSNumber *duration = [info[@"kMRMediaRemoteNowPlayingInfoDuration"] isKindOfClass:[NSNumber class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoDuration"] : @(0);
-                    NSNumber *elapsed = [info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] isKindOfClass:[NSNumber class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] : @(0);
-                    NSNumber *rate = [info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] isKindOfClass:[NSNumber class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] : @(gIsPlaying ? 1.0 : 0.0);
+    // Step 1: Always grab the system primary now-playing client & info (guaranteed artwork & accurate rate)
+    fnGetPlaying(gWorkQueue, ^(Boolean primaryPlaying) {
+        fnGetClient(gWorkQueue, ^(id primaryClient) {
+            NSString *primaryBid = @"";
+            NSString *primaryName = @"";
+            if (primaryClient) {
+                if (fnClientGetBid)  primaryBid  = (__bridge NSString *)fnClientGetBid(primaryClient) ?: @"";
+                if (fnClientGetName) primaryName = (__bridge NSString *)fnClientGetName(primaryClient) ?: @"";
+            }
 
-                    NSDate *tsDate = [info[@"kMRMediaRemoteNowPlayingInfoTimestamp"] isKindOfClass:[NSDate class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoTimestamp"] : [NSDate date];
-                    double tsEpoch = [tsDate timeIntervalSince1970];
+            fnGetInfo(gWorkQueue, ^(NSDictionary *primaryInfo) {
+                // Step 2: Also query ALL active NowPlaying clients via MRPlayerPath
+                Class MRPlayerPathClass = NSClassFromString(@"MRPlayerPath");
+                id localOrigin = fnGetLocalOrigin ? fnGetLocalOrigin() : nil;
 
-                    NSData *artData = [info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] isKindOfClass:[NSData class]]
-                        ? info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] : nil;
-                    NSString *artHash = shaLikeHash(artData);
+                if (!fnGetClients || !fnQueueAsync || !fnReqCreate || !fnQueueGetItem || !fnItemCopyInfo || !MRPlayerPathClass || !localOrigin) {
+                    dispatch_async(gEmitQueue, ^{
+                        NSMutableDictionary *p = buildPlayerDict(primaryBid, primaryName, primaryInfo, primaryPlaying ? YES : NO);
+                        NSDictionary *root = @{ @"primaryBundleId": primaryBid, @"players": @[p] };
+                        NSData *json = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+                        if (json) { fwrite(json.bytes, 1, json.length, stdout); fputc('\n', stdout); fflush(stdout); }
+                    });
+                    return;
+                }
 
-                    payload[@"title"] = title;
-                    payload[@"artist"] = artist;
-                    payload[@"album"] = album;
-                    payload[@"duration"] = duration;
-                    payload[@"elapsedTime"] = elapsed;
-                    payload[@"playbackRate"] = rate;
-                    payload[@"timestamp"] = @(tsEpoch);
-                    payload[@"isPlaying"] = @(gIsPlaying || ([rate doubleValue] > 0.01));
-                    payload[@"bundleId"] = gBundleId ?: @"";
-                    payload[@"appName"] = gAppName ?: @"";
-                    payload[@"artworkHash"] = artHash;
+                fnGetClients(gWorkQueue, ^(NSArray *clients) {
+                    dispatch_group_t grp = dispatch_group_create();
+                    NSMutableDictionary<NSString *, NSDictionary *> *infoByBid = [NSMutableDictionary dictionary];
+                    NSMutableDictionary<NSString *, NSNumber *> *playingByBid = [NSMutableDictionary dictionary];
+                    NSMutableDictionary<NSString *, NSString *> *nameByBid = [NSMutableDictionary dictionary];
+                    NSMutableArray<NSString *> *orderedBids = [NSMutableArray array];
+                    NSLock *lock = [[NSLock alloc] init];
 
-                    if (artData && artData.length > 0 && artData.length < 3 * 1024 * 1024) {
-                        if (![artHash isEqualToString:gLastArtworkHash]) {
-                            gLastArtworkHash = artHash;
-                            gLastArtworkBase64 = [artData base64EncodedStringWithOptions:0];
-                            payload[@"artworkBase64"] = gLastArtworkBase64;
+                    for (id c in clients) {
+                        NSString *bid = fnClientGetBid ? ((__bridge NSString *)fnClientGetBid(c) ?: @"") : @"";
+                        NSString *name = fnClientGetName ? ((__bridge NSString *)fnClientGetName(c) ?: @"") : @"";
+                        if (bid.length == 0) continue;
+
+                        id path = ((id (*)(id, SEL, id, id, id))objc_msgSend)(
+                            [MRPlayerPathClass alloc],
+                            NSSelectorFromString(@"initWithOrigin:client:player:"),
+                            localOrigin, c, nil
+                        );
+                        if (!path) continue;
+
+                        [lock lock];
+                        gPlayerPathByBundle[bid] = path;
+                        if (![orderedBids containsObject:bid]) [orderedBids addObject:bid];
+                        nameByBid[bid] = name;
+                        [lock unlock];
+
+                        id req = fnReqCreate(0, 1);
+                        if (req && fnReqSetMeta) fnReqSetMeta(req, YES);
+                        if (req && fnReqSetArtW) fnReqSetArtW(req, 320.0);
+                        if (req && fnReqSetArtH) fnReqSetArtH(req, 320.0);
+
+                        dispatch_group_enter(grp);
+                        fnQueueAsync(req, path, gWorkQueue, ^(id q, CFErrorRef err) {
+                            id item = q ? fnQueueGetItem(q, 0) : nil;
+                            NSDictionary *itemInfo = item ? fnItemCopyInfo(item) : nil;
+                            if (itemInfo) {
+                                [lock lock];
+                                infoByBid[bid] = itemInfo;
+                                [lock unlock];
+                            }
+                            dispatch_group_leave(grp);
+                        });
+
+                        if (fnGetStateForPlayer) {
+                            dispatch_group_enter(grp);
+                            fnGetStateForPlayer(path, gWorkQueue, ^(uint32_t state) {
+                                // 1 = kMRPlaybackStatePlaying
+                                [lock lock];
+                                playingByBid[bid] = @(state == 1);
+                                [lock unlock];
+                                dispatch_group_leave(grp);
+                            });
                         }
-                    } else if (artHash.length == 0 && gLastArtworkHash.length > 0) {
-                        gLastArtworkHash = @"";
-                        gLastArtworkBase64 = @"";
-                        payload[@"artworkCleared"] = @(YES);
                     }
 
-                    NSError *err = nil;
-                    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&err];
-                    if (json && !err) {
-                        fwrite(json.bytes, 1, json.length, stdout);
-                        fputc('\n', stdout);
-                        fflush(stdout);
-                    }
+                    dispatch_group_notify(grp, gEmitQueue, ^{
+                        NSMutableArray *playersArr = [NSMutableArray array];
+
+                        // Merge primary info into its matching bundle so artwork & elapsed time are always freshest
+                        if (primaryBid.length > 0 && ![orderedBids containsObject:primaryBid]) {
+                            [orderedBids insertObject:primaryBid atIndex:0];
+                            nameByBid[primaryBid] = primaryName;
+                        }
+
+                        for (NSString *bid in orderedBids) {
+                            NSDictionary *rawInfo = infoByBid[bid];
+                            BOOL isPrimary = [bid isEqualToString:primaryBid];
+                            NSMutableDictionary *merged = [NSMutableDictionary dictionary];
+                            if (rawInfo) [merged addEntriesFromDictionary:rawInfo];
+                            if (isPrimary && primaryInfo) {
+                                // Primary info includes artwork data even when per-queue artwork setter isn't present
+                                for (NSString *k in primaryInfo) {
+                                    if (!merged[k] || [k isEqualToString:@"kMRMediaRemoteNowPlayingInfoArtworkData"] ||
+                                        [k isEqualToString:@"kMRMediaRemoteNowPlayingInfoElapsedTime"] ||
+                                        [k isEqualToString:@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] ||
+                                        [k isEqualToString:@"kMRMediaRemoteNowPlayingInfoTimestamp"]) {
+                                        merged[k] = primaryInfo[k];
+                                    }
+                                }
+                            }
+
+                            BOOL playing = playingByBid[bid] ? [playingByBid[bid] boolValue] : (isPrimary ? (primaryPlaying ? YES : NO) : NO);
+                            NSMutableDictionary *pDict = buildPlayerDict(bid, nameByBid[bid] ?: bid, merged, playing);
+                            NSString *t = pDict[@"title"];
+                            if (t.length > 0) {
+                                [playersArr addObject:pDict];
+                            }
+                        }
+
+                        // Fallback if primary has title but no bundleId
+                        if (playersArr.count == 0 && [primaryInfo[@"kMRMediaRemoteNowPlayingInfoTitle"] isKindOfClass:[NSString class]]) {
+                            NSMutableDictionary *pDict = buildPlayerDict(primaryBid, primaryName, primaryInfo, primaryPlaying ? YES : NO);
+                            [playersArr addObject:pDict];
+                        }
+
+                        NSDictionary *root = @{
+                            @"primaryBundleId": primaryBid ?: @"",
+                            @"players": playersArr
+                        };
+                        NSData *json = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+                        if (json) {
+                            fwrite(json.bytes, 1, json.length, stdout);
+                            fputc('\n', stdout);
+                            fflush(stdout);
+                        }
+                    });
                 });
             });
         });
     });
 }
 
+static uint32_t commandCodeForName(NSString *name) {
+    if ([name isEqualToString:@"play"]) return 0;
+    if ([name isEqualToString:@"pause"]) return 1;
+    if ([name isEqualToString:@"playpause"]) return 2;
+    if ([name isEqualToString:@"next"]) return 4;
+    if ([name isEqualToString:@"prev"]) return 5;
+    return 999;
+}
+
 static void handleCommandLine(NSString *line) {
     NSString *cmd = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (cmd.length == 0) return;
 
-    if ([cmd isEqualToString:@"playpause"] && fnSendCommand) {
-        fnSendCommand(2, NULL);
-    } else if ([cmd isEqualToString:@"play"] && fnSendCommand) {
-        fnSendCommand(0, NULL);
-    } else if ([cmd isEqualToString:@"pause"] && fnSendCommand) {
-        fnSendCommand(1, NULL);
-    } else if ([cmd isEqualToString:@"next"] && fnSendCommand) {
-        fnSendCommand(4, NULL);
-    } else if ([cmd isEqualToString:@"prev"] && fnSendCommand) {
-        fnSendCommand(5, NULL);
-    } else if ([cmd hasPrefix:@"seek:"] && fnSetElapsed) {
-        double secs = [[cmd substringFromIndex:5] doubleValue];
-        if (secs >= 0) {
-            fnSetElapsed(secs);
+    dispatch_async(gWorkQueue, ^{
+        if ([cmd isEqualToString:@"refresh"]) {
+            emitAllPlayers();
+            return;
         }
-    } else if ([cmd isEqualToString:@"refresh"]) {
-        emitSnapshot();
-        return;
-    }
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), gWorkQueue, ^{
-        emitSnapshot();
+        // Format 1: targeted player command: "target:<bundleId>:<action>"
+        if ([cmd hasPrefix:@"target:"]) {
+            NSString *rest = [cmd substringFromIndex:7];
+            NSRange sep = [rest rangeOfString:@":"];
+            if (sep.location != NSNotFound) {
+                NSString *bid = [rest substringToIndex:sep.location];
+                NSString *action = [rest substringFromIndex:sep.location + 1];
+                id path = gPlayerPathByBundle[bid];
+
+                if ([action hasPrefix:@"seek:"]) {
+                    double secs = [[action substringFromIndex:5] doubleValue];
+                    if (secs >= 0) {
+                        if (path && fnSendCommandToPlayer) {
+                            CFStringRef *posKeyPtr = (CFStringRef *)dlsym(gHandle, "kMRMediaRemoteOptionPlaybackPosition");
+                            NSString *posKey = (posKeyPtr && *posKeyPtr) ? (__bridge NSString *)(*posKeyPtr) : @"kMRMediaRemoteOptionPlaybackPosition";
+                            NSDictionary *opts = @{ posKey: @(secs) };
+                            Boolean ok = fnSendCommandToPlayer(24, (__bridge CFDictionaryRef)opts, path, 0);
+                            if (!ok && fnSetElapsed) fnSetElapsed(secs);
+                        } else if (fnSetElapsed) {
+                            fnSetElapsed(secs);
+                        }
+                    }
+                } else {
+                    uint32_t code = commandCodeForName(action);
+                    if (code != 999) {
+                        if (path && fnSendCommandToPlayer) {
+                            fnSendCommandToPlayer(code, NULL, path, 0);
+                        } else if (fnSendCommand) {
+                            fnSendCommand(code, NULL);
+                        }
+                    }
+                }
+            }
+        } else if ([cmd hasPrefix:@"seek:"] && fnSetElapsed) {
+            double secs = [[cmd substringFromIndex:5] doubleValue];
+            if (secs >= 0) fnSetElapsed(secs);
+        } else {
+            uint32_t code = commandCodeForName(cmd);
+            if (code != 999 && fnSendCommand) {
+                fnSendCommand(code, NULL);
+            }
+        }
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(220 * NSEC_PER_MSEC)), gWorkQueue, ^{
+            emitAllPlayers();
+        });
     });
 }
 
@@ -175,53 +328,61 @@ void nizomiy_media_bridge_run(void) {
             return;
         }
 
-        fnRegister    = (MRRegisterFn)dlsym(gHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
-        fnGetInfo     = (MRGetInfoFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingInfo");
-        fnGetPlaying  = (MRGetPlayingFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
-        fnGetClient   = (MRGetClientFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingClient");
-        fnSendCommand = (MRSendCommandFn)dlsym(gHandle, "MRMediaRemoteSendCommand");
-        fnSetElapsed  = (MRSetElapsedFn)dlsym(gHandle, "MRMediaRemoteSetElapsedTime");
+        fnRegister            = (MRRegisterFn)dlsym(gHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
+        fnGetInfo             = (MRGetInfoFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingInfo");
+        fnGetPlaying          = (MRGetPlayingFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
+        fnGetClient           = (MRGetClientFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingClient");
+        fnGetClients          = (MRGetClientsFn)dlsym(gHandle, "MRMediaRemoteGetNowPlayingClients");
+        fnGetLocalOrigin      = (MRGetLocalOriginFn)dlsym(gHandle, "MRMediaRemoteGetLocalOrigin");
+        fnClientGetBid        = (MRClientGetBidFn)dlsym(gHandle, "MRNowPlayingClientGetBundleIdentifier");
+        fnClientGetName       = (MRClientGetNameFn)dlsym(gHandle, "MRNowPlayingClientGetDisplayName");
+        fnClientGetPid        = (MRClientGetPidFn)dlsym(gHandle, "MRNowPlayingClientGetProcessIdentifier");
+        fnReqCreate           = (MRQueueReqCreateFn)dlsym(gHandle, "MRPlaybackQueueRequestCreate");
+        fnReqSetMeta          = (MRQueueReqSetBoolFn)dlsym(gHandle, "MRPlaybackQueueRequestSetIncludeMetadata");
+        fnReqSetArtW          = (MRQueueReqSetDoubleFn)dlsym(gHandle, "MRPlaybackQueueRequestSetArtworkWidth");
+        fnReqSetArtH          = (MRQueueReqSetDoubleFn)dlsym(gHandle, "MRPlaybackQueueRequestSetArtworkHeight");
+        fnQueueAsync          = (MRQueueAsyncFn)dlsym(gHandle, "MRMediaRemoteRequestNowPlayingPlaybackQueueForPlayer");
+        fnQueueGetItem        = (MRQueueGetItemFn)dlsym(gHandle, "MRPlaybackQueueGetContentItemAtOffset");
+        fnItemCopyInfo        = (MRItemCopyInfoFn)dlsym(gHandle, "MRContentItemCopyNowPlayingInfo");
+        fnGetStateForPlayer   = (MRGetStateForPlayerFn)dlsym(gHandle, "MRMediaRemoteGetPlaybackStateForPlayer");
+        fnSendCommand         = (MRSendCommandFn)dlsym(gHandle, "MRMediaRemoteSendCommand");
+        fnSendCommandToPlayer = (MRSendCommandToPlayerFn)dlsym(gHandle, "MRMediaRemoteSendCommandToPlayer");
+        fnSetElapsed          = (MRSetElapsedFn)dlsym(gHandle, "MRMediaRemoteSetElapsedTime");
 
         gWorkQueue = dispatch_queue_create("uz.nizomiy.mediabridge.work", DISPATCH_QUEUE_SERIAL);
         gEmitQueue = dispatch_queue_create("uz.nizomiy.mediabridge.emit", DISPATCH_QUEUE_SERIAL);
+        gArtworkHashByBundle = [NSMutableDictionary dictionary];
+        gPlayerPathByBundle = [NSMutableDictionary dictionary];
 
-        if (fnRegister) {
-            fnRegister(gWorkQueue);
-        }
+        if (fnRegister) fnRegister(gWorkQueue);
 
         NSArray<NSString *> *notifNames = @[
             @"kMRMediaRemoteNowPlayingInfoDidChangeNotification",
             @"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
             @"kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
             @"kMRMediaRemoteNowPlayingPlaybackQueueDidChangeNotification",
+            @"kMRMediaRemoteApplicationClientStateDidChange",
             @"_kMRMediaRemoteNowPlayingInfoDidChangeNotification"
         ];
-
         for (NSString *name in notifNames) {
             [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification * _Nonnull note) {
-                emitSnapshot();
+                emitAllPlayers();
             }];
         }
 
-        // Initial snapshot
-        emitSnapshot();
+        emitAllPlayers();
 
-        // Low-frequency fallback sync (every 3s) for apps like Chrome/Yandex that update elapsed time silently
+        // Gentle 2.5s sync timer for silent elapsed-time drift & multi-client playback transitions
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gWorkQueue);
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), 3 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(timer, ^{
-            emitSnapshot();
-        });
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC), 2500 * NSEC_PER_MSEC, 400 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{ emitAllPlayers(); });
         dispatch_resume(timer);
 
-        // Stdin reader thread for commands; exits cleanly when parent app closes pipe
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             char buf[512];
             while (fgets(buf, sizeof(buf), stdin) != NULL) {
                 NSString *line = [NSString stringWithUTF8String:buf];
-                if (line) {
-                    handleCommandLine(line);
-                }
+                if (line) handleCommandLine(line);
             }
             exit(0);
         });
