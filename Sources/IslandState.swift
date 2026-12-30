@@ -76,6 +76,7 @@ final class IslandState: ObservableObject {
     private var recentlyActiveOrder: [String] = []
     private var hasInitializedMedia: Bool = false
     private var lastAnnouncedTrackKey: String = ""
+    private var lastSkipCommandTime: CFAbsoluteTime = 0
 
     // 4-Source Lyrics
     @Published var lyricsState: LyricsLoadState = .idle
@@ -453,12 +454,20 @@ final class IslandState: ObservableObject {
         }
 
         primaryBundleId = batch.primaryBundleId
+        let inSkipGrace = (CFAbsoluteTimeGetCurrent() - lastSkipCommandTime) < 0.9
+
+        // During the brief 0.9s track-skip buffering gap, ignore transient empty-player glitches
+        // so the island and player switcher never stutter or flash "Not Playing"!
+        if inSkipGrace && batch.players.isEmpty && track.isAvailable {
+            return
+        }
+
         let prevPlayerCount = players.count
-        if prevPlayerCount != batch.players.count && isExpanded && selectedTab == .music {
+        if !inSkipGrace && prevPlayerCount != batch.players.count && isExpanded && selectedTab == .music {
             withAnimation(Self.liquidMorphSpring) {
                 players = batch.players
             }
-        } else {
+        } else if !inSkipGrace || batch.players.count >= players.count {
             players = batch.players
         }
 
@@ -506,44 +515,61 @@ final class IslandState: ObservableObject {
         let prevKey = track.trackKey
         let prevPlaying = track.isPlaying
         let prevBundle = track.bundleId
+        let inSkipGrace = (CFAbsoluteTimeGetCurrent() - lastSkipCommandTime) < 0.9
 
-        if (prevPlaying != resolved.isPlaying || prevBundle != resolved.bundleId) && !isExpanded {
-            withAnimation(resolved.isPlaying ? Self.liquidExpandSpring : Self.liquidCollapseSpring) {
-                track = resolved
-            }
-        } else {
-            track = resolved
+        // Ignore transient pause flicker while a track skip is buffering
+        var smoothed = resolved
+        if inSkipGrace && prevPlaying && !smoothed.isPlaying && smoothed.isAvailable {
+            smoothed.isPlaying = true
         }
 
-        liveElapsed = resolved.interpolatedElapsed()
-        artwork = artworkFor(bundleId: resolved.bundleId)
-        accentColor = accentFor(bundleId: resolved.bundleId)
+        if (prevPlaying != smoothed.isPlaying || prevBundle != smoothed.bundleId) && !isExpanded && !inSkipGrace {
+            withAnimation(smoothed.isPlaying ? Self.liquidExpandSpring : Self.liquidCollapseSpring) {
+                track = smoothed
+            }
+        } else {
+            track = smoothed
+        }
+
+        if smoothed.trackKey != prevKey {
+            liveElapsed = min(smoothed.duration > 0 ? smoothed.duration : 10, max(0, smoothed.interpolatedElapsed()))
+        } else {
+            liveElapsed = smoothed.interpolatedElapsed()
+        }
+
+        if let nextArt = artworkFor(bundleId: smoothed.bundleId) {
+            artwork = nextArt
+            accentColor = accentFor(bundleId: smoothed.bundleId)
+        } else if !inSkipGrace && !smoothed.isAvailable {
+            artwork = nil
+            accentColor = .white
+        }
 
         if !hasInitializedMedia {
             hasInitializedMedia = true
-            if resolved.isAvailable {
-                lastAnnouncedTrackKey = resolved.trackKey
+            if smoothed.isAvailable {
+                lastAnnouncedTrackKey = smoothed.trackKey
             }
-        } else if allowSneakPeek && enableSongChangeToast && resolved.isAvailable && resolved.isPlaying && resolved.trackKey != lastAnnouncedTrackKey {
-            lastAnnouncedTrackKey = resolved.trackKey
+        } else if allowSneakPeek && enableSongChangeToast && smoothed.isAvailable && smoothed.isPlaying && smoothed.trackKey != lastAnnouncedTrackKey {
+            lastAnnouncedTrackKey = smoothed.trackKey
             if !isExpanded {
                 let peek = TrackSneakPeek(
-                    title: resolved.title,
-                    artist: resolved.artist,
-                    appName: resolved.appName,
-                    bundleId: resolved.bundleId
+                    title: smoothed.title,
+                    artist: smoothed.artist,
+                    appName: smoothed.appName,
+                    bundleId: smoothed.bundleId
                 )
                 showHUD(.trackChanged(peek), duration: 3.6)
             }
-        } else if !allowSneakPeek && resolved.isAvailable {
-            lastAnnouncedTrackKey = resolved.trackKey
+        } else if !allowSneakPeek && smoothed.isAvailable {
+            lastAnnouncedTrackKey = smoothed.trackKey
         }
 
-        if resolved.isAvailable && (resolved.trackKey != prevKey || resolved.bundleId != prevBundle) {
-            lyricsOffsetSeconds = trackOffsets[resolved.trackKey] ?? 0
+        if smoothed.isAvailable && (smoothed.trackKey != prevKey || smoothed.bundleId != prevBundle) {
+            lyricsOffsetSeconds = trackOffsets[smoothed.trackKey] ?? 0
             activeLyricIndex = -1
             fetchLyricsForCurrentTrack()
-        } else if !resolved.isAvailable {
+        } else if !smoothed.isAvailable {
             lyricsState = .idle
             activeLyricIndex = -1
         } else {
@@ -623,8 +649,14 @@ final class IslandState: ObservableObject {
     }
 
     func playPause() { mediaClient?.sendCommand("playpause", targetBundleId: activeTargetBundleId) }
-    func nextTrack() { mediaClient?.sendCommand("next", targetBundleId: activeTargetBundleId) }
-    func prevTrack() { mediaClient?.sendCommand("prev", targetBundleId: activeTargetBundleId) }
+    func nextTrack() {
+        lastSkipCommandTime = CFAbsoluteTimeGetCurrent()
+        mediaClient?.sendCommand("next", targetBundleId: activeTargetBundleId)
+    }
+    func prevTrack() {
+        lastSkipCommandTime = CFAbsoluteTimeGetCurrent()
+        mediaClient?.sendCommand("prev", targetBundleId: activeTargetBundleId)
+    }
     func seek(to seconds: Double) {
         liveElapsed = seconds
         mediaClient?.sendCommand(String(format: "seek:%.2f", seconds), targetBundleId: activeTargetBundleId)

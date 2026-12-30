@@ -124,15 +124,15 @@ extension AnyTransition {
         )
     }
 
-    // Silky Apple Music–style vertical karaoke glide for live lyrics transitions
+    // Silky Apple Music–style vertical karaoke glide (zero blur — razor-sharp SF Pro typography!)
     static var lyricGlide: AnyTransition {
         .asymmetric(
             insertion: .modifier(
-                active: LiquidContentModifier(scale: 0.95, blurRadius: 3.5, opacity: 0.0, offsetY: 11),
+                active: LiquidContentModifier(scale: 0.96, blurRadius: 0.0, opacity: 0.0, offsetY: 11),
                 identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
             ),
             removal: .modifier(
-                active: LiquidContentModifier(scale: 0.95, blurRadius: 3.5, opacity: 0.0, offsetY: -11),
+                active: LiquidContentModifier(scale: 0.96, blurRadius: 0.0, opacity: 0.0, offsetY: -11),
                 identity: LiquidContentModifier(scale: 1.0, blurRadius: 0.0, opacity: 1.0, offsetY: 0)
             )
         )

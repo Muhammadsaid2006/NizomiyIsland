@@ -48,8 +48,11 @@ static MRSetElapsedFn fnSetElapsed = NULL;
 
 static dispatch_queue_t gWorkQueue = NULL;
 static dispatch_queue_t gEmitQueue = NULL;
+static dispatch_source_t gDebounceTimer = NULL;
 static NSMutableDictionary<NSString *, NSString *> *gArtworkHashByBundle = nil;
+static NSMutableDictionary<NSString *, NSNumber *> *gEmptyArtCountByBundle = nil;
 static NSMutableDictionary<NSString *, id> *gPlayerPathByBundle = nil;
+static NSString *gLastPrimaryBundleId = @"";
 
 static NSString *fnvHash(NSData *data) {
     if (!data || data.length == 0) return @"";
@@ -98,14 +101,20 @@ static NSMutableDictionary *buildPlayerDict(
     d[@"artworkHash"] = artHash;
 
     if (artData && artData.length > 0 && artData.length < 3 * 1024 * 1024) {
+        gEmptyArtCountByBundle[bidKey] = @(0);
         NSString *prevHash = gArtworkHashByBundle[bidKey];
         if (![artHash isEqualToString:prevHash]) {
             gArtworkHashByBundle[bidKey] = artHash;
             d[@"artworkBase64"] = [artData base64EncodedStringWithOptions:0];
         }
     } else if (artHash.length == 0 && gArtworkHashByBundle[bidKey].length > 0) {
-        [gArtworkHashByBundle removeObjectForKey:bidKey];
-        d[@"artworkCleared"] = @(YES);
+        // Avoid flashing blank artwork during the brief 200ms track-skip buffering gap
+        NSInteger emptyStreak = [gEmptyArtCountByBundle[bidKey] integerValue] + 1;
+        gEmptyArtCountByBundle[bidKey] = @(emptyStreak);
+        if (emptyStreak >= 3) {
+            [gArtworkHashByBundle removeObjectForKey:bidKey];
+            d[@"artworkCleared"] = @(YES);
+        }
     }
 
     return d;
@@ -123,6 +132,7 @@ static void emitAllPlayers(void) {
                 if (fnClientGetBid)  primaryBid  = (__bridge NSString *)fnClientGetBid(primaryClient) ?: @"";
                 if (fnClientGetName) primaryName = (__bridge NSString *)fnClientGetName(primaryClient) ?: @"";
             }
+            gLastPrimaryBundleId = primaryBid ?: @"";
 
             fnGetInfo(gWorkQueue, ^(NSDictionary *primaryInfo) {
                 // Step 2: Also query ALL active NowPlaying clients via MRPlayerPath
@@ -260,24 +270,41 @@ static uint32_t commandCodeForName(NSString *name) {
     return 999;
 }
 
-static void dispatchTargetCommand(uint32_t code, NSDictionary *options, id path) {
-    if (path && fnSendCommandToPlayer) {
-        CFDictionaryRef optsRef = options ? (__bridge CFDictionaryRef)options : NULL;
-        fnSendCommandToPlayer(code, optsRef, path, 0, gWorkQueue, ^(uint32_t sendErr, CFArrayRef statuses) {
-            if (sendErr != 0 && fnSendCommand) {
-                CFDictionaryRef retryOpts = options ? (__bridge CFDictionaryRef)options : NULL;
-                fnSendCommand(code, retryOpts);
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), gWorkQueue, ^{
+static void scheduleDebouncedEmit(int64_t delayMs) {
+    dispatch_async(gWorkQueue, ^{
+        if (!gDebounceTimer) {
+            gDebounceTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gWorkQueue);
+            dispatch_source_set_event_handler(gDebounceTimer, ^{
+                dispatch_source_set_timer(gDebounceTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
                 emitAllPlayers();
             });
+            dispatch_resume(gDebounceTimer);
+        }
+        dispatch_source_set_timer(
+            gDebounceTimer,
+            dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
+            DISPATCH_TIME_FOREVER,
+            25 * NSEC_PER_MSEC
+        );
+    });
+}
+
+static void dispatchTargetCommand(uint32_t code, NSDictionary *options, NSString *bid, id path) {
+    CFDictionaryRef optsRef = options ? (__bridge CFDictionaryRef)options : NULL;
+    // Use native 1-shot MRMediaRemoteSendCommand for the primary player (zero double-skip / stutter),
+    // and 6-arg MRMediaRemoteSendCommandToPlayer when targeting a secondary player.
+    BOOL isPrimary = (bid.length == 0 || [bid isEqualToString:gLastPrimaryBundleId]);
+    if (isPrimary && options == nil && fnSendCommand) {
+        fnSendCommand(code, NULL);
+        scheduleDebouncedEmit(240);
+    } else if (path && fnSendCommandToPlayer) {
+        fnSendCommandToPlayer(code, optsRef, path, 0, gWorkQueue, ^(uint32_t sendErr, CFArrayRef statuses) {
+            // Never double-send next/prev/playpause to avoid audio stutter!
+            scheduleDebouncedEmit(220);
         });
     } else if (fnSendCommand) {
-        CFDictionaryRef optsRef = options ? (__bridge CFDictionaryRef)options : NULL;
         fnSendCommand(code, optsRef);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), gWorkQueue, ^{
-            emitAllPlayers();
-        });
+        scheduleDebouncedEmit(240);
     }
 }
 
@@ -303,22 +330,24 @@ static void handleCommandLine(NSString *line) {
                 if ([action hasPrefix:@"seek:"]) {
                     double secs = [[action substringFromIndex:5] doubleValue];
                     if (secs >= 0) {
-                        if (path && fnSendCommandToPlayer) {
+                        BOOL isPrimary = (bid.length == 0 || [bid isEqualToString:gLastPrimaryBundleId]);
+                        if (isPrimary && fnSetElapsed) {
+                            fnSetElapsed(secs);
+                            scheduleDebouncedEmit(220);
+                        } else if (path && fnSendCommandToPlayer) {
                             CFStringRef *posKeyPtr = (CFStringRef *)dlsym(gHandle, "kMRMediaRemoteOptionPlaybackPosition");
                             NSString *posKey = (posKeyPtr && *posKeyPtr) ? (__bridge NSString *)(*posKeyPtr) : @"kMRMediaRemoteOptionPlaybackPosition";
-                            dispatchTargetCommand(24, @{ posKey: @(secs) }, path);
+                            dispatchTargetCommand(24, @{ posKey: @(secs) }, bid, path);
                         } else if (fnSetElapsed) {
                             fnSetElapsed(secs);
-                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), gWorkQueue, ^{
-                                emitAllPlayers();
-                            });
+                            scheduleDebouncedEmit(220);
                         }
                     }
                     return;
                 } else {
                     uint32_t code = commandCodeForName(action);
                     if (code != 999) {
-                        dispatchTargetCommand(code, nil, path);
+                        dispatchTargetCommand(code, nil, bid, path);
                     }
                     return;
                 }
@@ -326,16 +355,14 @@ static void handleCommandLine(NSString *line) {
         } else if ([cmd hasPrefix:@"seek:"] && fnSetElapsed) {
             double secs = [[cmd substringFromIndex:5] doubleValue];
             if (secs >= 0) fnSetElapsed(secs);
+            scheduleDebouncedEmit(220);
         } else {
             uint32_t code = commandCodeForName(cmd);
             if (code != 999 && fnSendCommand) {
                 fnSendCommand(code, NULL);
+                scheduleDebouncedEmit(240);
             }
         }
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(220 * NSEC_PER_MSEC)), gWorkQueue, ^{
-            emitAllPlayers();
-        });
     });
 }
 
@@ -372,6 +399,7 @@ void nizomiy_media_bridge_run(void) {
         gWorkQueue = dispatch_queue_create("uz.nizomiy.mediabridge.work", DISPATCH_QUEUE_SERIAL);
         gEmitQueue = dispatch_queue_create("uz.nizomiy.mediabridge.emit", DISPATCH_QUEUE_SERIAL);
         gArtworkHashByBundle = [NSMutableDictionary dictionary];
+        gEmptyArtCountByBundle = [NSMutableDictionary dictionary];
         gPlayerPathByBundle = [NSMutableDictionary dictionary];
 
         if (fnRegister) fnRegister(gWorkQueue);
@@ -386,7 +414,8 @@ void nizomiy_media_bridge_run(void) {
         ];
         for (NSString *name in notifNames) {
             [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification * _Nonnull note) {
-                emitAllPlayers();
+                // Coalesce burst track-skip notifications into one smooth snapshot
+                scheduleDebouncedEmit(100);
             }];
         }
 
